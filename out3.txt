@@ -1,0 +1,7 @@
+Included 16 files. HTML file generated.
+Converting HTML to PDF via Edge/Chrome...
+Using browser at: C:\Program Files\Google\Chrome\Application\chrome.exe
+[14168:2012:0311/220107.538:ERROR:google_apis\gcm\engine\registration_request.cc:290] Registration response error message: DEPRECATED_ENDPOINT
+Created TensorFlow Lite XNNPACK delegate for CPU.
+277029 bytes written to file c:\Users\VARUN360\OneDrive\Desktop\cloud-project\mern-file-sharing\Main_Source_Code.pdf
+Successfully generated PDF at: c:\Users\VARUN360\OneDrive\Desktop\cloud-project\mern-file-sharing\Main_Source_Code.pdf

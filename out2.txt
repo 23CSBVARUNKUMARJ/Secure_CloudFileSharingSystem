@@ -1,0 +1,6 @@
+Included 16 files. HTML file generated.
+Converting HTML to PDF via Edge/Chrome...
+'msedge' is not recognized as an internal or external command,
+operable program or batch file.
+Failed to generate PDF automatically with msedge. Please open CompactCode.html manually and print to PDF.
+Command failed: msedge --headless --disable-gpu --run-all-compositor-stages-before-draw --print-to-pdf="c:\Users\VARUN360\OneDrive\Desktop\cloud-project\mern-file-sharing\Main_Source_Code.pdf" "file:///c:/Users/VARUN360/OneDrive/Desktop/cloud-project/mern-file-sharing/CompactCode.html"

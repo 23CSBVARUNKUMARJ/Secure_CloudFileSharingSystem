@@ -1,0 +1,27 @@
+{
+    "name": "mern-file-sharing-root",
+    "version": "1.0.0",
+    "type": "module",
+    "private": true,
+    "workspaces": [
+        "frontend",
+        "backend"
+    ],
+    "engines": {
+        "node": ">=18.0.0"
+    },
+    "packageManager": "npm@10.2.4",
+    "devDependencies": {
+        "concurrently": "^9.2.1"
+    },
+    "scripts": {
+        "install-all": "npm install && npm install --workspace=backend && npm install --workspace=frontend",
+        "dev": "concurrently -n \"BACKEND,FRONTEND\" -c \"blue,green\" \"npm run dev --workspace=backend\" \"npm run dev --workspace=frontend\"",
+        "backend": "npm run dev --workspace=backend",
+        "frontend": "npm run dev --workspace=frontend",
+        "build": "npm run build --workspace=frontend",
+        "collect-code": "node collect_code.js",
+        "generate-docs": "node collect_code.js && node generate_doc.js",
+        "package-all": "call build_and_compress.bat"
+    }
+}

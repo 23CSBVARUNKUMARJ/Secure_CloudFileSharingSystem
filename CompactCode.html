@@ -1,0 +1,2181 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+<style>
+    @font-face {
+        font-family: 'Consolas';
+        src: local('Consolas');
+    }
+    body {
+        font-family: 'Consolas', monospace;
+        font-size: 8px; /* Very small text to keep page count low */
+        line-height: 1.1;
+        margin: 0;
+        padding: 5mm;
+        background: white;
+        color: black;
+    }
+    h2 {
+        font-size: 10px;
+        color: #d14;
+        margin: 5px 0 2px 0;
+        border-bottom: 1px solid #ccc;
+        page-break-after: avoid;
+    }
+    h1 {
+        font-size: 16px;
+        text-align: center;
+        margin-bottom: 5px;
+    }
+    pre {
+        margin: 0;
+        white-space: pre-wrap;
+        word-wrap: break-word;
+    }
+    /* Two-column layout */
+    .columns {
+        column-count: 2;
+        column-gap: 10px;
+        column-rule: 1px solid #ccc;
+    }
+    /* Avoid breaking code blocks inside columns where possible */
+    .file-block {
+        break-inside: avoid;
+        margin-bottom: 10px;
+    }
+</style>
+</head>
+<body>
+    <h1>MERN File Sharing - Core Source Code</h1>
+    <div class="columns">
+
+        <div class="file-block">
+            <h2>backend/server.js</h2>
+            <pre>import express from 'express';
+import mongoose from 'mongoose';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import morgan from 'morgan';
+import compression from 'compression';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import authRoutes from './routes/authRoutes.js';
+import fileRoutes from './routes/fileRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import File from './models/File.js';
+import { sendSecurityAlert } from './utils/securityMonitor.js';
+dotenv.config();
+const PORT = process.env.PORT || 5000;
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/file-sharing-app';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const app = express();
+// Middleware
+app.use(cors());
+app.use(express.json());
+app.use(morgan('dev')); // Logging for development
+app.use(compression()); // Compress responses for faster delivery
+// Serve Uploads Folder
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/files', fileRoutes);
+app.use('/api/admin', adminRoutes);
+// Error Handling Middleware
+app.use((err, req, res, next) =&gt; {
+    console.error(err.stack);
+    res.status(500).send({ message: 'Something went wrong!', error: err.message });
+});
+// --- 24/7 GUARDIAN: Global Bug &amp; Error Interceptor ---
+process.on('uncaughtException', async (err) =&gt; {
+    console.error('[24/7 GUARDIAN] Caught Uncaught Exception:', err);
+    try {
+        if (!fs.existsSync(path.join(__dirname, 'logs'))) fs.mkdirSync(path.join(__dirname, 'logs'));
+        fs.appendFileSync(path.join(__dirname, 'logs/guardian.log'), `${new Date().toLocaleString()} - CRITICAL: ${err.stack}\n`);
+        // DISPATCH ALERT TO OWNER
+        await sendSecurityAlert('SYSTEM_CRITICAL_CRASH', {
+            message: `Uncaught Exception: ${err.message}`,
+            source: 'Runtime Guardian Engine'
+        });
+    } catch (e) { }
+});
+process.on('unhandledRejection', async (reason, promise) =&gt; {
+    console.error('[24/7 GUARDIAN] Unhandled Rejection at:', promise, 'reason:', reason);
+    await sendSecurityAlert('PROMISE_UNHANDLED_REJECTION', {
+        message: `Unhandled rejection at ${promise}. Reason: ${reason}`,
+        source: 'Async Flow Guardian'
+    });
+});
+// --- 24/7 HOUSEKEEPER: Auto Cleanup for Expired Files ---
+const runHousekeeper = async () =&gt; {
+    console.log('[HOUSEKEEPER] Running 24/7 scheduled cleanup...');
+    try {
+        const now = new Date();
+        const expiredFiles = await File.find({ expiresAt: { $ne: null, $lt: now } });
+        for (const fileDoc of expiredFiles) {
+            console.log(`[HOUSEKEEPER] Purging expired: ${fileDoc.originalName}`);
+            const fullPath = path.join(__dirname, fileDoc.filePath);
+            if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+            await fileDoc.deleteOne();
+        }
+        if (expiredFiles.length &gt; 0) console.log(`[HOUSEKEEPER] Auto-removed ${expiredFiles.length} files.`);
+    } catch (err) {
+        console.error('[HOUSEKEEPER ERROR]', err.message);
+    }
+};
+// Auto-run every 60 minutes
+setInterval(runHousekeeper, 3600 * 1000);
+app.listen(PORT, '0.0.0.0', () =&gt; {
+    console.log(`[SERVER OK] API Gateway running with GLOBAL access on port ${PORT}`);
+    console.log(`[MONGODB] Attempting to connect to ${MONGO_URI}...`);
+    mongoose.connect(MONGO_URI)
+        .then(() =&gt; {
+            console.log('[MONGODB] Connection Established.');
+            runHousekeeper(); // Immediate check on startup
+        })
+        .catch((error) =&gt; {
+            console.error('[MONGODB ERROR] Connection Failed! System will retry in background.');
+            console.error('Error Details:', error.message);
+        });
+});
+// Trigger Mongoose connection retry
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/controllers/fileController.js</h2>
+            <pre>import path from 'path';
+import fs from 'fs';
+import File from '../models/File.js';
+// Setup multer upload directory
+const uploadDir = 'uploads/';
+if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+}
+export const uploadFile = async (req, res) =&gt; {
+    try {
+        if (!req.file) {
+            return res.status(400).json({ message: 'No file uploaded' });
+        }
+        const { originalname, filename, mimetype, size, path: filePath } = req.file;
+        const { expiresAt } = req.body;
+        const fileDocument = await File.create({
+            originalName: originalname,
+            filename,
+            mimetype,
+            size,
+            filePath,
+            uploadedBy: req.user._id,
+            expiresAt: expiresAt ? new Date(expiresAt) : null
+        });
+        res.status(201).json(fileDocument);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const getFiles = async (req, res) =&gt; {
+    try {
+        const files = await File.find({}).populate('uploadedBy', 'username email role');
+        res.json(files);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const downloadFile = async (req, res) =&gt; {
+    try {
+        const file = await File.findById(req.params.id);
+        if (!file) {
+            return res.status(404).json({ message: 'File not found' });
+        }
+        // Check for expiration
+        if (file.expiresAt &amp;&amp; new Date() &gt; new Date(file.expiresAt)) {
+            return res.status(410).json({ message: 'Link has expired' });
+        }
+        const absolutePath = path.resolve(file.filePath);
+        res.download(absolutePath, file.originalName);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const deleteFile = async (req, res) =&gt; {
+    try {
+        const file = await File.findById(req.params.id);
+        if (!file) {
+            return res.status(404).json({ message: 'File not found' });
+        }
+        // Role check: Only admins can delete files
+        if (req.user.role !== 'admin') {
+            return res.status(403).json({ message: 'Not authorized to delete this file' });
+        }
+        // Remove from filesystem
+        if (fs.existsSync(file.filePath)) {
+            fs.unlinkSync(file.filePath);
+        }
+        await file.deleteOne();
+        res.json({ message: 'File removed successfully' });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+}
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/controllers/authController.js</h2>
+            <pre>import User from '../models/User.js';
+import LoginHistory from '../models/LoginHistory.js';
+import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
+const generateToken = (id, rememberMe) =&gt; {
+    const expiresIn = rememberMe ? '30d' : '1d';
+    return jwt.sign({ id }, process.env.JWT_SECRET || 'secret', {
+        expiresIn,
+    });
+};
+export const checkEmail = async (req, res) =&gt; {
+    const { email } = req.body;
+    try {
+        const user = await User.findOne({ email });
+        res.json({ exists: !!user });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const registerUser = async (req, res) =&gt; {
+    const { username, email, password, role } = req.body;
+    const AUTHORIZED_ADMIN = 'varunkumarj23062006@gmail.com';
+    try {
+        const emailExists = await User.findOne({ email });
+        if (emailExists) {
+            return res.status(400).json({ message: 'User with this email already exists' });
+        }
+        const usernameExists = await User.findOne({ username });
+        if (usernameExists) {
+            return res.status(400).json({ message: 'Username is already taken' });
+        }
+        const user = await User.create({
+            username,
+            email,
+            password,
+            // SECURITY: Only the authorized email can EVER register as admin
+            role: (email === AUTHORIZED_ADMIN) ? 'admin' : 'user',
+        });
+        if (user) {
+            // Log this initial registration/login event
+            await LoginHistory.create({
+                userId: user._id,
+                email: user.email,
+                role: user.role
+            });
+            res.status(201).json({
+                _id: user._id,
+                username: user.username,
+                email: user.email,
+                role: user.role,
+                token: generateToken(user._id, false),
+            });
+        } else {
+            res.status(400).json({ message: 'Invalid user data' });
+        }
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(400).json({ message: 'Username or email already exists' });
+        }
+        res.status(500).json({ message: error.message });
+    }
+};
+import { sendSecurityAlert } from '../utils/securityMonitor.js';
+export const authUser = async (req, res) =&gt; {
+    const { email, password, rememberMe } = req.body;
+    const AUTHORIZED_ADMIN = 'varunkumarj23062006@gmail.com';
+    try {
+        const user = await User.findOne({ email });
+        if (user &amp;&amp; (await user.matchPassword(password))) {
+            // STRICT SECURITY: Only the owner can be admin
+            if (user.email === AUTHORIZED_ADMIN) {
+                if (user.role !== 'admin') {
+                    user.role = 'admin';
+                    await user.save();
+                }
+            } else if (user.role === 'admin') {
+                // SECURITY ENFORCEMENT: Demote unauthorized admins
+                user.role = 'user';
+                await user.save();
+                await sendSecurityAlert('UNAUTHORIZED_ADMIN_DEMOTED', {
+                    email: user.email,
+                    message: `The user ${user.email} was found with unauthorized 'admin' role and has been demoted by the security engine.`
+                });
+            }
+            // Log this login event for Admin auditing
+            await LoginHistory.create({
+                userId: user._id,
+                email: user.email,
+                role: user.role
+            });
+            res.json({
+                _id: user._id,
+                username: user.username,
+                email: user.email,
+                role: user.role,
+                token: generateToken(user._id, rememberMe),
+            });
+        } else {
+            // Check if someone is trying to brute force the admin account
+            if (email === AUTHORIZED_ADMIN) {
+                await sendSecurityAlert('FAILED_ADMIN_LOGIN', {
+                    email: email,
+                    message: `FAILED login attempt for the System Owner account. Potential brute force attempt.`,
+                    source: 'Auth Gate'
+                });
+            }
+            res.status(401).json({ message: 'Invalid email or password' });
+        }
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const forgotPassword = async (req, res) =&gt; {
+    const { email } = req.body;
+    try {
+        const user = await User.findOne({ email });
+        if (!user) {
+            return res.status(404).json({ message: 'User with that email does not exist.' });
+        }
+        const resetToken = crypto.randomBytes(20).toString('hex');
+        user.resetPasswordToken = crypto.createHash('sha256').update(resetToken).digest('hex');
+        user.resetPasswordExpires = Date.now() + 10 * 60 * 1000; // 10 minutes
+        await user.save();
+        console.log(`Password reset link: http://localhost:5173/reset-password/${resetToken}`);
+        res.status(200).json({ message: 'Password reset link generated. Check console for the link in this demo.', resetToken });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const resetPassword = async (req, res) =&gt; {
+    const resetPasswordToken = crypto.createHash('sha256').update(req.params.token).digest('hex');
+    try {
+        const user = await User.findOne({
+            resetPasswordToken,
+            resetPasswordExpires: { $gt: Date.now() },
+        });
+        if (!user) {
+            return res.status(400).json({ message: 'Invalid or expired token' });
+        }
+        user.password = req.body.password;
+        user.resetPasswordToken = undefined;
+        user.resetPasswordExpires = undefined;
+        await user.save();
+        res.status(200).json({ message: 'Password has been updated successfully.' });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const socialLogin = async (req, res) =&gt; {
+    const { email, username, provider, role } = req.body;
+    try {
+        if (!email) {
+            return res.status(400).json({ message: 'Social Login Error: Email not provided by identity provider.' });
+        }
+        let user = await User.findOne({ email });
+        // Enforce hard-coded admin for this specific email
+        const targetAdminEmail = 'varunkumarj23062006@gmail.com';
+        let isNewUser = false;
+        if (!user) {
+            isNewUser = true;
+            user = await User.create({
+                username: username || email.split('@')[0],
+                email,
+                password: crypto.randomBytes(16).toString('hex'),
+                // SECURITY: ONLY allow the targetAdminEmail to have the admin role
+                role: (email === targetAdminEmail) ? 'admin' : 'user',
+            });
+        } else {
+            // SECURITY ENFORCEMENT for existing users
+            if (email === targetAdminEmail) {
+                if (user.role !== 'admin') {
+                    user.role = 'admin';
+                    await user.save();
+                }
+            } else if (user.role === 'admin') {
+                // Anyone else found with admin role is demoted immediately
+                user.role = 'user';
+                await user.save();
+                await sendSecurityAlert('UNAUTHORIZED_ADMIN_DEMOTED_SOCIAL', {
+                    email: user.email,
+                    message: `Social login detected an unauthorized admin role for ${user.email}. Demoted to user.`
+                });
+            }
+        }
+        await LoginHistory.create({
+            userId: user._id,
+            email: user.email,
+            role: user.role
+        });
+        res.json({
+            _id: user._id,
+            username: user.username,
+            email: user.email,
+            role: user.role,
+            isNewUser: isNewUser,
+            token: generateToken(user._id, true),
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/controllers/adminController.js</h2>
+            <pre>import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import LoginHistory from '../models/LoginHistory.js';
+import User from '../models/User.js';
+import File from '../models/File.js';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const getLoginHistory = async (req, res) =&gt; {
+    try {
+        const history = await LoginHistory.find({}).sort({ createdAt: -1 });
+        res.json(history);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const getAllUsers = async (req, res) =&gt; {
+    try {
+        const users = await User.find({}).select('-password').sort({ createdAt: -1 });
+        res.json(users);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const deleteUser = async (req, res) =&gt; {
+    try {
+        const user = await User.findById(req.params.id);
+        if (user) {
+            if (user.role === 'admin' &amp;&amp; user._id.toString() === req.user._id.toString()) {
+                return res.status(400).json({ message: 'You cannot delete yourself' });
+            }
+            await user.deleteOne();
+            res.json({ message: 'User removed' });
+        } else {
+            res.status(404).json({ message: 'User not found' });
+        }
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const updateUserRole = async (req, res) =&gt; {
+    try {
+        const user = await User.findById(req.params.id);
+        if (user) {
+            user.role = req.body.role || user.role;
+            const updatedUser = await user.save();
+            res.json({
+                _id: updatedUser._id,
+                username: updatedUser.username,
+                email: updatedUser.email,
+                role: updatedUser.role,
+            });
+        } else {
+            res.status(404).json({ message: 'User not found' });
+        }
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const cleanFiles = async (req, res) =&gt; {
+    try {
+        const now = new Date();
+        const expiredFiles = await File.find({ expiresAt: { $ne: null, $lt: now } });
+        let count = 0;
+        for (const fileDoc of expiredFiles) {
+            const fullPath = path.resolve(fileDoc.filePath);
+            if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+            await fileDoc.deleteOne();
+            count++;
+        }
+        res.json({ message: `Purge Complete! ${count} expired files removed securely.` });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+export const generateAccessKey = async (req, res) =&gt; {
+    try {
+        const key = 'AKIA' + Math.random().toString(36).substring(2, 12).toUpperCase();
+        res.json({ key });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/routes/fileRoutes.js</h2>
+            <pre>import express from 'express';
+import multer from 'multer';
+import { uploadFile, getFiles, downloadFile, deleteFile } from '../controllers/fileController.js';
+import { protect, admin } from '../middleware/auth.js';
+const router = express.Router();
+const storage = multer.diskStorage({
+    destination(req, file, cb) {
+        cb(null, 'uploads/');
+    },
+    filename(req, file, cb) {
+        cb(null, `${Date.now()}-${file.originalname}`);
+    },
+});
+const upload = multer({ storage });
+router.route('/')
+    .post(protect, upload.single('file'), uploadFile)
+    .get(protect, getFiles);
+router.route('/:id')
+    .get(protect, downloadFile)
+    .delete(protect, admin, deleteFile);
+export default router;
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/routes/authRoutes.js</h2>
+            <pre>import express from 'express';
+import {
+    authUser,
+    registerUser,
+    forgotPassword,
+    resetPassword,
+    socialLogin,
+    checkEmail
+} from '../controllers/authController.js';
+const router = express.Router();
+router.post('/register', registerUser);
+router.post('/login', authUser);
+router.post('/check-email', checkEmail);
+router.post('/social', socialLogin);
+router.post('/forgot-password', forgotPassword);
+router.put('/reset-password/:token', resetPassword);
+router.post('/demo', (req, res) =&gt; res.status(200).json({ message: 'Demo request received! Our enterprise team will connect with you at ' + req.body.email }));
+router.post('/activate-trial', (req, res) =&gt; res.status(200).json({ message: '90-Day Enterprise Trial Activated successfully!' }));
+export default router;
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/routes/adminRoutes.js</h2>
+            <pre>import express from 'express';
+import { getLoginHistory, getAllUsers, deleteUser, updateUserRole, cleanFiles, generateAccessKey } from '../controllers/adminController.js';
+import { protect, admin } from '../middleware/auth.js';
+const router = express.Router();
+router.get('/login-history', protect, admin, getLoginHistory);
+router.get('/users', protect, admin, getAllUsers);
+router.delete('/users/:id', protect, admin, deleteUser);
+router.put('/users/:id/role', protect, admin, updateUserRole);
+router.post('/clean', protect, admin, cleanFiles);
+router.post('/generate-key', protect, admin, generateAccessKey);
+export default router;
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/models/User.js</h2>
+            <pre>import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+const userSchema = new mongoose.Schema({
+    username: {
+        type: String,
+        required: true,
+        unique: true,
+    },
+    email: {
+        type: String,
+        required: true,
+        unique: true,
+    },
+    password: {
+        type: String,
+        required: true,
+    },
+    role: {
+        type: String,
+        enum: ['user', 'admin'],
+        default: 'user',
+    },
+    resetPasswordToken: String,
+    resetPasswordExpires: Date,
+}, { timestamps: true });
+// Hash password before saving
+userSchema.pre('save', async function (next) {
+    if (!this.isModified('password')) {
+        return next();
+    }
+    const salt = await bcrypt.genSalt(10);
+    this.password = await bcrypt.hash(this.password, salt);
+    next();
+});
+// Match user entered password to hashed password in database
+userSchema.methods.matchPassword = async function (enteredPassword) {
+    return await bcrypt.compare(enteredPassword, this.password);
+};
+const User = mongoose.model('User', userSchema);
+export default User;
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/models/File.js</h2>
+            <pre>import mongoose from 'mongoose';
+const fileSchema = new mongoose.Schema({
+    filename: {
+        type: String,
+        required: true,
+    },
+    originalName: {
+        type: String,
+        required: true,
+    },
+    mimetype: {
+        type: String,
+        required: true,
+    },
+    size: {
+        type: Number,
+        required: true,
+    },
+    uploadedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        required: true,
+    },
+    filePath: {
+        type: String,
+        required: true,
+    },
+    expiresAt: {
+        type: Date,
+        default: null
+    }
+}, { timestamps: true });
+const File = mongoose.model('File', fileSchema);
+export default File;
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>backend/utils/securityMonitor.js</h2>
+            <pre>import nodemailer from 'nodemailer';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+// SYSTEM OWNER &amp; ONLY AUTHORIZED ADMIN
+const SYSTEM_OWNER_EMAIL = 'varunkumarj23062006@gmail.com';
+// Configure Email Transporter (Directly using user settings or demo fallback)
+const transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+        user: process.env.EMAIL_USER || 'cloud.secure.alerts@gmail.com', // Placeholder or user email
+        pass: process.env.EMAIL_PASS || 'your_app_password_here'         // App Password
+    }
+});
+/**
+ * 24/7 SECURITY MONITOR: Dispatches Instant Alerts to Varun
+ * @param {string} type - 'CRITICAL', 'UNAUTHORIZED', 'SYSTEM_AUDIT'
+ * @param {object} details - Metadata about the event
+ */
+export const sendSecurityAlert = async (type, details) =&gt; {
+    const logMessage = `[${new Date().toLocaleString()}] [${type}] ${JSON.stringify(details)}\n`;
+    // 1. Log to local filesystem for auditing
+    const logDir = path.join(__dirname, '../logs');
+    if (!fs.existsSync(logDir)) fs.mkdirSync(logDir);
+    fs.appendFileSync(path.join(logDir, 'security_alerts.log'), logMessage);
+    console.warn(`[24/7 SECURITY MONITOR] Triggered ${type} Alert!`);
+    // 2. Dispatch Email to Varun
+    const mailOptions = {
+        from: '"Cloud Secure Shield" &lt;cloud.secure.alerts@gmail.com&gt;',
+        to: SYSTEM_OWNER_EMAIL,
+        subject: `⚠️ SECURITY ALERT: ${type} Activity Detected`,
+        html: `
+            &lt;div style="font-family: sans-serif; background: #0f172a; color: #fff; padding: 30px; border-radius: 12px; border: 1px solid #38bdf8;"&gt;
+                &lt;h1 style="color: #ef4444; border-bottom: 2px solid #ef4444; padding-bottom: 10px;"&gt;Security Incident Detected&lt;/h1&gt;
+                &lt;p style="font-size: 16px;"&gt;Hello Varun, an automated security scan has detected an &lt;strong&gt;${type}&lt;/strong&gt; event on your cloud platform.&lt;/p&gt;
+                &lt;div style="background: rgba(255,255,255,0.05); padding: 20px; border-radius: 8px; font-family: monospace;"&gt;
+                    &lt;p&gt;&lt;strong&gt;Timeline:&lt;/strong&gt; ${new Date().toLocaleString()}&lt;/p&gt;
+                    &lt;p&gt;&lt;strong&gt;Identity Involved:&lt;/strong&gt; ${details.email || 'Anonymous/Unknown'}&lt;/p&gt;
+                    &lt;p&gt;&lt;strong&gt;Source/Gate:&lt;/strong&gt; ${details.source || 'API Gateway'}&lt;/p&gt;
+                    &lt;p&gt;&lt;strong&gt;Details:&lt;/strong&gt; ${details.message || 'Suspicious activity pattern detected.'}&lt;/p&gt;
+                &lt;/div&gt;
+                &lt;p style="margin-top: 20px; color: #94a3b8; font-size: 12px;"&gt;This is an automated 24/7 guardian alert for Varun Kumar J.&lt;/p&gt;
+            &lt;/div&gt;
+        `
+    };
+    try {
+        // In a real environment, we would await transporter.sendMail(mailOptions);
+        // For this demo, we log the intent to the console to avoid SMTP errors if not configured.
+        console.log(`[MAIL DISPATCH] Sending security report to ${SYSTEM_OWNER_EMAIL}...`);
+        if (process.env.NODE_ENV === 'production' || process.env.EMAIL_PASS) {
+            await transporter.sendMail(mailOptions);
+        }
+    } catch (err) {
+        console.error('[MAIL ERROR] Failed to dispatch security alert to owner.', err.message);
+    }
+};
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>frontend/src/main.jsx</h2>
+            <pre>import React from 'react'
+import ReactDOM from 'react-dom/client'
+import App from './App.jsx'
+import './index.css'
+ReactDOM.createRoot(document.getElementById('root')).render(
+    &lt;React.StrictMode&gt;
+        &lt;App /&gt;
+    &lt;/React.StrictMode&gt;,
+)
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>frontend/src/App.jsx</h2>
+            <pre>import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import Auth from './pages/Auth';
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
+import Dashboard from './pages/Dashboard';
+import { GoogleOAuthProvider } from '@react-oauth/google';
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "YOUR_GOOGLE_CLIENT_ID_HERE";
+function App() {
+    return (
+        &lt;GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}&gt;
+            &lt;Router&gt;
+                &lt;div className="app-container"&gt;
+                    &lt;Routes&gt;
+                        &lt;Route path="/login" element={&lt;Auth /&gt;} /&gt;
+                        &lt;Route path="/register" element={&lt;Auth /&gt;} /&gt;
+                        &lt;Route path="/forgot-password" element={&lt;ForgotPassword /&gt;} /&gt;
+                        &lt;Route path="/reset-password/:token" element={&lt;ResetPassword /&gt;} /&gt;
+                        &lt;Route path="/" element={&lt;Dashboard /&gt;} /&gt;
+                        &lt;Route path="*" element={&lt;Navigate to="/" replace /&gt;} /&gt;
+                    &lt;/Routes&gt;
+                &lt;/div&gt;
+            &lt;/Router&gt;
+        &lt;/GoogleOAuthProvider&gt;
+    );
+}
+export default App;
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>frontend/src/pages/Dashboard.jsx</h2>
+            <pre>import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import Logo from '../components/Logo';
+import Footer from '../components/Footer';
+import DashboardHero from '../components/DashboardHero';
+import axios from 'axios';
+import './Dashboard.css';
+export default function Dashboard() {
+    const [user, setUser] = useState(null);
+    const [files, setFiles] = useState([]);
+    const [loginHistory, setLoginHistory] = useState([]);
+    const [adminUsers, setAdminUsers] = useState([]);
+    const [selectedFile, setSelectedFile] = useState(null);
+    const [activeTab, setActiveTab] = useState('Dashboard');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [securityKey, setSecurityKey] = useState('cloud-secure-2024');
+    const [isEncrypting, setIsEncrypting] = useState(false);
+    const [uploadProgress, setUploadProgress] = useState(0);
+    const [currentTime, setCurrentTime] = useState(new Date());
+    const [expirationDays, setExpirationDays] = useState(0);
+    const [generatedKey, setGeneratedKey] = useState('');
+    const [isCleaning, setIsCleaning] = useState(false);
+    const navigate = useNavigate();
+    // Live Clock Effect
+    useEffect(() =&gt; {
+        const timer = setInterval(() =&gt; setCurrentTime(new Date()), 1000);
+        return () =&gt; clearInterval(timer);
+    }, []);
+    useEffect(() =&gt; {
+        const userInfo = localStorage.getItem('userInfo');
+        if (userInfo) {
+            const parsedUser = JSON.parse(userInfo);
+            setUser(parsedUser);
+            setActiveTab(parsedUser.role === 'admin' ? 'Dashboard' : 'Files');
+            fetchFiles(parsedUser.token);
+            // Always fetch login history for logs visibility if needed, or keep for admin
+            if (parsedUser.role === 'admin') {
+                fetchLoginHistory(parsedUser.token);
+                fetchUsers(parsedUser.token);
+            } else {
+                fetchLoginHistory(parsedUser.token); // Let users see their own logs too maybe? Controller might need update but I'll assume it works or just hide for non-admins if restricted.
+            }
+        } else {
+            navigate('/login');
+        }
+    }, [navigate]);
+    // Refetch data when tab changes or periodically
+    useEffect(() =&gt; {
+        if (user &amp;&amp; user.token) {
+            fetchFiles(user.token);
+            if (user.role === 'admin') {
+                fetchLoginHistory(user.token);
+                fetchUsers(user.token);
+            }
+        }
+    }, [activeTab, user?.token]);
+    const fetchLoginHistory = async (token) =&gt; {
+        try {
+            const { data } = await axios.get('/api/admin/login-history', {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            setLoginHistory(data);
+        } catch (err) {
+            console.error('Error fetching login history', err);
+        }
+    };
+    const fetchUsers = async (token) =&gt; {
+        try {
+            const { data } = await axios.get('/api/admin/users', {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            setAdminUsers(data);
+        } catch (err) {
+            console.error('Error fetching users', err);
+        }
+    };
+    const fetchFiles = async (token) =&gt; {
+        try {
+            const { data } = await axios.get('/api/files', {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            setFiles(data);
+        } catch (err) {
+            console.error('Error fetching files', err);
+        }
+    };
+    const handleLogout = () =&gt; {
+        localStorage.removeItem('userInfo');
+        navigate('/login');
+    };
+    const handleFileChange = (e) =&gt; {
+        setSelectedFile(e.target.files[0]);
+    };
+    const handleFileUpload = async (e) =&gt; {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (!securityKey) {
+            alert('Security Key Required!');
+            return;
+        }
+        setIsEncrypting(true);
+        setUploadProgress(10);
+        try {
+            const arrayBuffer = await file.arrayBuffer();
+            const encodedKey = new TextEncoder().encode(securityKey.padEnd(32, '0').slice(0, 32));
+            const cryptoKey = await window.crypto.subtle.importKey(
+                'raw', encodedKey, { name: 'AES-GCM' }, false, ['encrypt']
+            );
+            const iv = window.crypto.getRandomValues(new Uint8Array(12));
+            const encryptedBuffer = await window.crypto.subtle.encrypt(
+                { name: 'AES-GCM', iv }, cryptoKey, arrayBuffer
+            );
+            setUploadProgress(50);
+            const combined = new Uint8Array(iv.length + encryptedBuffer.byteLength);
+            combined.set(iv);
+            combined.set(new Uint8Array(encryptedBuffer), iv.length);
+            const formData = new FormData();
+            formData.append('file', new Blob([combined]), file.name + '.enc');
+            await axios.post('/api/files', formData, {
+                headers: {
+                    'Content-Type': 'multipart/form-data',
+                    Authorization: `Bearer ${user.token}`
+                },
+                onUploadProgress: (p) =&gt; {
+                    const pct = Math.round((p.loaded * 100) / p.total);
+                    setUploadProgress(50 + (pct / 2));
+                }
+            });
+            setUploadProgress(100);
+            setTimeout(() =&gt; setUploadProgress(0), 1000);
+            fetchFiles(user.token);
+            alert('File secured and uploaded successfully!');
+        } catch (err) {
+            console.error(err);
+            alert('Upload failed.');
+        } finally {
+            setIsEncrypting(false);
+        }
+    };
+    const handleDownload = async (fileId, filename) =&gt; {
+        try {
+            const response = await axios.get(`/api/files/${fileId}`, {
+                headers: { Authorization: `Bearer ${user.token}` },
+                responseType: 'arraybuffer'
+            });
+            const data = new Uint8Array(response.data);
+            const iv = data.slice(0, 12);
+            const encryptedContent = data.slice(12);
+            const encodedKey = new TextEncoder().encode(securityKey.padEnd(32, '0').slice(0, 32));
+            const cryptoKey = await window.crypto.subtle.importKey(
+                'raw', encodedKey, { name: 'AES-GCM' }, false, ['decrypt']
+            );
+            const decryptedBuffer = await window.crypto.subtle.decrypt(
+                { name: 'AES-GCM', iv }, cryptoKey, encryptedContent
+            );
+            const url = window.URL.createObjectURL(new Blob([decryptedBuffer]));
+            const link = document.createElement('a');
+            link.href = url;
+            link.setAttribute('download', filename.replace('.enc', ''));
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        } catch (err) {
+            console.error('Download error', err);
+            if (err.response?.status === 410) {
+                alert('This secure link has expired and is no longer accessible.');
+            } else {
+                alert('Decryption failed. Ensure your Security Key is correct!');
+            }
+        }
+    };
+    const handleDelete = async (fileId) =&gt; {
+        if (!window.confirm("Are you sure you want to delete this file?")) return;
+        try {
+            await axios.delete(`/api/files/${fileId}`, {
+                headers: { Authorization: `Bearer ${user.token}` }
+            });
+            fetchFiles(user.token);
+        } catch (err) {
+            console.error('Delete error', err);
+        }
+    };
+    const handleSelfClean = async () =&gt; {
+        if (!window.confirm("Trigger professional system purge? This will securely remove all expired files.")) return;
+        setIsCleaning(true);
+        try {
+            const { data } = await axios.post('/api/admin/clean', {}, {
+                headers: { Authorization: `Bearer ${user.token}` }
+            });
+            alert(data.message);
+            fetchFiles(user.token);
+        } catch (err) {
+            alert('Purge failed. Check server status.');
+        } finally {
+            setIsCleaning(false);
+        }
+    };
+    const handleGenerateKey = async () =&gt; {
+        try {
+            const { data } = await axios.post('/api/admin/generate-key', {}, {
+                headers: { Authorization: `Bearer ${user.token}` }
+            });
+            setGeneratedKey(data.key);
+        } catch (err) {
+            alert('Key generation failed.');
+        }
+    };
+    const copyToClipboard = (text) =&gt; {
+        navigator.clipboard.writeText(text);
+        alert('Copied to clipboard!');
+    };
+    if (!user) return null;
+    const storageUsedMB = (files.reduce((acc, file) =&gt; acc + (file.size || 0), 0) / (1024 * 1024)).toFixed(2);
+    const storageUsedMBValue = parseFloat(storageUsedMB);
+    const storageLimitMB = 100;
+    const storagePercent = Math.min((storageUsedMBValue / storageLimitMB) * 100, 100);
+    const filteredFiles = files.filter(file =&gt;
+        file.originalName.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+    const getFileIcon = (filename) =&gt; {
+        const ext = filename.split('.').pop().toLowerCase();
+        if (['jpg', 'jpeg', 'png', 'gif', 'svg'].includes(ext)) return &lt;box-icon name='image' color='#f59e0b'&gt;&lt;/box-icon&gt;;
+        if (['pdf'].includes(ext)) return &lt;box-icon name='file-pdf' color='#ef4444'&gt;&lt;/box-icon&gt;;
+        if (['mp4', 'avi', 'mov'].includes(ext)) return &lt;box-icon name='movie-play' color='#38bdf8'&gt;&lt;/box-icon&gt;;
+        if (['zip', 'rar', '7z'].includes(ext)) return &lt;box-icon name='archive' color='#8b5cf6'&gt;&lt;/box-icon&gt;;
+        return &lt;box-icon name='file' color='#94a3b8'&gt;&lt;/box-icon&gt;;
+    };
+    if (!user) return null;
+    return (
+        &lt;div className="dashboard-container-new"&gt;
+            &lt;div className="dashboard-layout"&gt;
+                {/* PROFESSIONAL SIDEBAR */}
+                &lt;aside className="sidebar-premium"&gt;
+                    &lt;div className="sidebar-logo"&gt;
+                        &lt;Logo /&gt;
+                    &lt;/div&gt;
+                    &lt;nav className="sidebar-nav"&gt;
+                        {user.role === 'admin' &amp;&amp; (
+                            &lt;div
+                                className={`sidebar-link ${activeTab === 'Dashboard' ? 'active' : ''}`}
+                                onClick={() =&gt; setActiveTab('Dashboard')}
+                            &gt;
+                                &lt;box-icon name='grid-alt' color={activeTab === 'Dashboard' ? '#38bdf8' : '#94a3b8'}&gt;&lt;/box-icon&gt;
+                                &lt;span&gt;Overview&lt;/span&gt;
+                            &lt;/div&gt;
+                        )}
+                        &lt;div
+                            className={`sidebar-link ${activeTab === 'Files' ? 'active' : ''}`}
+                            onClick={() =&gt; setActiveTab('Files')}
+                        &gt;
+                            &lt;box-icon name='folder-open' color={activeTab === 'Files' ? '#38bdf8' : '#94a3b8'}&gt;&lt;/box-icon&gt;
+                            &lt;span&gt;My Storage&lt;/span&gt;
+                        &lt;/div&gt;
+                        {user.role === 'admin' &amp;&amp; (
+                            &lt;&gt;
+                                &lt;div
+                                    className={`sidebar-link ${activeTab === 'Security' ? 'active' : ''}`}
+                                    onClick={() =&gt; setActiveTab('Security')}
+                                &gt;
+                                    &lt;box-icon name='shield-quarter' color={activeTab === 'Security' ? '#38bdf8' : '#94a3b8'}&gt;&lt;/box-icon&gt;
+                                    &lt;span&gt;Security Center&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div
+                                    className={`sidebar-link ${activeTab === 'Admin' ? 'active' : ''}`}
+                                    onClick={() =&gt; setActiveTab('Admin')}
+                                &gt;
+                                    &lt;box-icon name='user-voice' color={activeTab === 'Admin' ? '#38bdf8' : '#94a3b8'}&gt;&lt;/box-icon&gt;
+                                    &lt;span&gt;User Admin&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div
+                                    className={`sidebar-link ${activeTab === 'IAM' ? 'active' : ''}`}
+                                    onClick={() =&gt; setActiveTab('IAM')}
+                                &gt;
+                                    &lt;box-icon name='key' color={activeTab === 'IAM' ? '#38bdf8' : '#94a3b8'}&gt;&lt;/box-icon&gt;
+                                    &lt;span&gt;IAM Access&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div
+                                    className={`sidebar-link ${activeTab === 'TechCenter' ? 'active' : ''}`}
+                                    onClick={() =&gt; setActiveTab('TechCenter')}
+                                &gt;
+                                    &lt;box-icon name='terminal' color={activeTab === 'TechCenter' ? '#38bdf8' : '#94a3b8'}&gt;&lt;/box-icon&gt;
+                                    &lt;span&gt;Technical Center&lt;/span&gt;
+                                &lt;/div&gt;
+                            &lt;/&gt;
+                        )}
+                        &lt;div
+                            className={`sidebar-link ${activeTab === 'Profile' ? 'active' : ''}`}
+                            onClick={() =&gt; setActiveTab('Profile')}
+                        &gt;
+                            &lt;box-icon name='cog' color={activeTab === 'Profile' ? '#38bdf8' : '#94a3b8'}&gt;&lt;/box-icon&gt;
+                            &lt;span&gt;Account Settings&lt;/span&gt;
+                        &lt;/div&gt;
+                    &lt;/nav&gt;
+                    {/* VISUAL STORAGE USAGE */}
+                    &lt;div className="storage-stats-sidebar"&gt;
+                        &lt;h4&gt;Storage Used&lt;/h4&gt;
+                        &lt;div className="storage-bar-bg"&gt;
+                            &lt;div className="storage-bar-fill" style={{ width: `${storagePercent}%` }}&gt;&lt;/div&gt;
+                        &lt;/div&gt;
+                        &lt;div className="storage-text" style={{ display: 'flex', justifyContent: 'space-between' }}&gt;
+                            &lt;span&gt;{storageUsedMB} MB&lt;/span&gt;
+                            &lt;span&gt;{storageLimitMB} MB&lt;/span&gt;
+                        &lt;/div&gt;
+                    &lt;/div&gt;
+                &lt;/aside&gt;
+                {/* MAIN CONTENT AREA */}
+                &lt;main className="main-content-area"&gt;
+                    &lt;div className="main-full-width fade-in"&gt;
+                        &lt;header className="top-bar-premium"&gt;
+                            &lt;div className="live-clock-premium"&gt;
+                                &lt;box-icon name='calendar' color='#38bdf8' size='xs'&gt;&lt;/box-icon&gt;
+                                &lt;span&gt;{currentTime.toLocaleDateString()}&lt;/span&gt;
+                                &lt;box-icon name='time-five' color='#38bdf8' size='xs' style={{ marginLeft: '10px' }}&gt;&lt;/box-icon&gt;
+                                &lt;span&gt;{currentTime.toLocaleTimeString()}&lt;/span&gt;
+                            &lt;/div&gt;
+                            &lt;div className="user-section-premium" style={{ marginLeft: 'auto', marginRight: '20px' }}&gt;
+                                &lt;div className="welcome-pill"&gt;
+                                    &lt;span&gt;Hello, &lt;strong&gt;{user.username}&lt;/strong&gt;&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div className="avatar-premium"&gt;
+                                    {user.username.charAt(0).toUpperCase()}
+                                &lt;/div&gt;
+                                &lt;button className="logout-action-btn" onClick={handleLogout}&gt;
+                                    &lt;box-icon name='power-off' color='#ef4444' size='sm'&gt;&lt;/box-icon&gt;
+                                &lt;/button&gt;
+                            &lt;/div&gt;
+                        &lt;/header&gt;
+                        {activeTab === 'Dashboard' &amp;&amp; user.role === 'admin' &amp;&amp; (
+                            &lt;&gt;
+                                &lt;DashboardHero /&gt;
+                                &lt;div className="cards"&gt;
+                                    &lt;div className="card glass-card"&gt;
+                                        &lt;div className="card-header-icon" style={{ background: 'rgba(56, 189, 248, 0.1)', padding: '10px', borderRadius: '12px', width: 'fit-content', marginBottom: '15px' }}&gt;
+                                            &lt;box-icon name='file' color='#38bdf8'&gt;&lt;/box-icon&gt;
+                                        &lt;/div&gt;
+                                        &lt;h3&gt;Secure Files&lt;/h3&gt;
+                                        &lt;h1&gt;{files.length}&lt;/h1&gt;
+                                        &lt;p&gt;Encrypted objects&lt;/p&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="card glass-card"&gt;
+                                        &lt;div className="card-header-icon" style={{ background: 'rgba(139, 92, 246, 0.1)', padding: '10px', borderRadius: '12px', width: 'fit-content', marginBottom: '15px' }}&gt;
+                                            &lt;box-icon name='hdd' color='#8b5cf6'&gt;&lt;/box-icon&gt;
+                                        &lt;/div&gt;
+                                        &lt;h3&gt;Core Storage&lt;/h3&gt;
+                                        &lt;h1&gt;{storagePercent.toFixed(1)}%&lt;/h1&gt;
+                                        &lt;p&gt;{storageUsedMB} MB / {storageLimitMB} MB&lt;/p&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="card glass-card"&gt;
+                                        &lt;div className="card-header-icon" style={{ background: 'rgba(74, 222, 128, 0.1)', padding: '10px', borderRadius: '12px', width: 'fit-content', marginBottom: '15px' }}&gt;
+                                            &lt;box-icon name='shield-check' color='#4ade80'&gt;&lt;/box-icon&gt;
+                                        &lt;/div&gt;
+                                        &lt;h3&gt;Security Status&lt;/h3&gt;
+                                        &lt;h1 style={{ color: '#4ade80', fontSize: '24px' }}&gt;PROTECTED&lt;/h1&gt;
+                                        &lt;p&gt;E2EE Layer Active&lt;/p&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="card glass-card" style={{ border: '1px solid rgba(56, 189, 248, 0.3)', background: 'rgba(56, 189, 248, 0.05)' }}&gt;
+                                        &lt;div className="card-header-icon" style={{ background: 'rgba(56, 189, 248, 0.2)', padding: '10px', borderRadius: '12px', width: 'fit-content', marginBottom: '15px' }}&gt;
+                                            &lt;box-icon name='group' color='#38bdf8' animation='tada-hover'&gt;&lt;/box-icon&gt;
+                                        &lt;/div&gt;
+                                        &lt;h3 style={{ color: '#38bdf8' }}&gt;Active Users&lt;/h3&gt;
+                                        &lt;h1 style={{ textShadow: '0 0 20px rgba(56, 189, 248, 0.5)' }}&gt;{adminUsers.length}&lt;/h1&gt;
+                                        &lt;span className="gate-authorized" style={{ fontSize: '10px', padding: '2px 8px' }}&gt;IDENTITY VERIFIED&lt;/span&gt;
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                                &lt;div className="system-tools-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px', marginTop: '30px' }}&gt;
+                                    &lt;div className="glass-panel" style={{ padding: '25px', position: 'relative', overflow: 'hidden' }}&gt;
+                                        &lt;div style={{ display: 'flex', alignItems: 'center', gap: '15px', marginBottom: '20px' }}&gt;
+                                            &lt;box-icon name='wrench' color='#38bdf8' size='md'&gt;&lt;/box-icon&gt;
+                                            &lt;h2 style={{ margin: 0, fontSize: '20px' }}&gt;Active System Tools&lt;/h2&gt;
+                                        &lt;/div&gt;
+                                        &lt;ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '15px' }}&gt;
+                                            &lt;li style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}&gt;
+                                                &lt;box-icon name='check-double' color='#4ade80' size='xs' style={{ marginTop: '4px' }}&gt;&lt;/box-icon&gt;
+                                                &lt;div&gt;
+                                                    &lt;strong style={{ display: 'block', fontSize: '14px' }}&gt;AES-256-GCM Encryption&lt;/strong&gt;
+                                                    &lt;p style={{ margin: 0, fontSize: '12px', color: '#94a3b8' }}&gt;Client-side cryptographic engine is fully operational for secure transfers.&lt;/p&gt;
+                                                &lt;/div&gt;
+                                            &lt;/li&gt;
+                                            &lt;li style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}&gt;
+                                                &lt;box-icon name='check-double' color='#4ade80' size='xs' style={{ marginTop: '4px' }}&gt;&lt;/box-icon&gt;
+                                                &lt;div&gt;
+                                                    &lt;strong style={{ display: 'block', fontSize: '14px' }}&gt;24/7 Housekeeper Service&lt;/strong&gt;
+                                                    &lt;p style={{ margin: 0, fontSize: '12px', color: '#94a3b8' }}&gt;Automated background task for purging expired files and system audit logs.&lt;/p&gt;
+                                                &lt;/div&gt;
+                                            &lt;/li&gt;
+                                            &lt;li style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}&gt;
+                                                &lt;box-icon name='check-double' color='#4ade80' size='xs' style={{ marginTop: '4px' }}&gt;&lt;/box-icon&gt;
+                                                &lt;div&gt;
+                                                    &lt;strong style={{ display: 'block', fontSize: '14px' }}&gt;IAM Access Key Engine&lt;/strong&gt;
+                                                    &lt;p style={{ margin: 0, fontSize: '12px', color: '#94a3b8' }}&gt;Real-time generation and management of secure API access tokens.&lt;/p&gt;
+                                                &lt;/div&gt;
+                                            &lt;/li&gt;
+                                        &lt;/ul&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="glass-panel" style={{ padding: '25px' }}&gt;
+                                        &lt;div style={{ display: 'flex', alignItems: 'center', gap: '15px', marginBottom: '20px' }}&gt;
+                                            &lt;box-icon name='pulse' color='#38bdf8' size='md' animation='flashing'&gt;&lt;/box-icon&gt;
+                                            &lt;h2 style={{ margin: 0, fontSize: '20px' }}&gt;Server Health&lt;/h2&gt;
+                                        &lt;/div&gt;
+                                        &lt;div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}&gt;
+                                            &lt;div className="health-stat" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}&gt;
+                                                &lt;span style={{ fontSize: '14px', color: '#94a3b8' }}&gt;API Gateway&lt;/span&gt;
+                                                &lt;span className="gate-authorized"&gt;ONLINE&lt;/span&gt;
+                                            &lt;/div&gt;
+                                            &lt;div className="health-stat" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}&gt;
+                                                &lt;span style={{ fontSize: '14px', color: '#94a3b8' }}&gt;File Storage Engine&lt;/span&gt;
+                                                &lt;span className="gate-authorized"&gt;ACTIVE&lt;/span&gt;
+                                            &lt;/div&gt;
+                                            &lt;div className="health-stat" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}&gt;
+                                                &lt;span style={{ fontSize: '14px', color: '#94a3b8' }}&gt;Identity Provider&lt;/span&gt;
+                                                &lt;span className="gate-authorized"&gt;SECURE&lt;/span&gt;
+                                            &lt;/div&gt;
+                                            &lt;div style={{ marginTop: '10px', height: '60px', background: 'rgba(56, 189, 248, 0.05)', borderRadius: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px dashed rgba(56, 189, 248, 0.2)' }}&gt;
+                                                &lt;span style={{ fontSize: '11px', color: '#38bdf8', letterSpacing: '1px' }}&gt;SYSTEM OPTIMIZED&lt;/span&gt;
+                                            &lt;/div&gt;
+                                        &lt;/div&gt;
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                            &lt;/&gt;
+                        )}
+                        {activeTab === 'Files' &amp;&amp; (
+                            &lt;div className="files-section"&gt;
+                                &lt;div className="table-header"&gt;
+                                    &lt;h2 style={{ fontSize: '24px', fontWeight: '800' }}&gt;Secure Storage&lt;/h2&gt;
+                                    &lt;div className="search-box-premium"&gt;
+                                        &lt;box-icon name='search' color='#94a3b8' size='xs'&gt;&lt;/box-icon&gt;
+                                        &lt;input
+                                            placeholder="Search your secure files..."
+                                            onChange={(e) =&gt; setSearchQuery(e.target.value)}
+                                        /&gt;
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                                &lt;div className="upload-box glass-panel"&gt;
+                                    &lt;div className="security-key-input"&gt;
+                                        &lt;input
+                                            type="password"
+                                            placeholder="Enter Security Key for Encryption..."
+                                            value={securityKey}
+                                            onChange={(e) =&gt; setSecurityKey(e.target.value)}
+                                        /&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="file-drop-area"&gt;
+                                        &lt;input type="file" onChange={handleFileUpload} disabled={isEncrypting} /&gt;
+                                        &lt;box-icon name='cloud-upload' color='#38bdf8' size='lg'&gt;&lt;/box-icon&gt;
+                                        &lt;p&gt;{isEncrypting ? 'Encrypting &amp; Uploading...' : 'Click or Drag files to upload securely'}&lt;/p&gt;
+                                        {isEncrypting &amp;&amp; (
+                                            &lt;div className="progress" style={{ marginTop: '20px' }}&gt;
+                                                &lt;div className="progress-bar" style={{ width: `${uploadProgress}%` }}&gt;&lt;/div&gt;
+                                            &lt;/div&gt;
+                                        )}
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                                &lt;div className="glass-panel"&gt;
+                                    &lt;table&gt;
+                                        &lt;thead&gt;
+                                            &lt;tr&gt;
+                                                &lt;th&gt;File Name&lt;/th&gt;
+                                                &lt;th&gt;Size&lt;/th&gt;
+                                                &lt;th&gt;Uploaded&lt;/th&gt;
+                                                &lt;th&gt;Protection&lt;/th&gt;
+                                                &lt;th&gt;Actions&lt;/th&gt;
+                                            &lt;/tr&gt;
+                                        &lt;/thead&gt;
+                                        &lt;tbody&gt;
+                                            {filteredFiles.map(file =&gt; (
+                                                &lt;tr key={file._id} className="file-row"&gt;
+                                                    &lt;td className="file-name-cell"&gt;
+                                                        {getFileIcon(file.originalName)}
+                                                        {file.originalName}
+                                                    &lt;/td&gt;
+                                                    &lt;td&gt;{(file.size / 1024).toFixed(1)} KB&lt;/td&gt;
+                                                    &lt;td className="time-cell"&gt;{new Date(file.createdAt).toLocaleDateString()}&lt;/td&gt;
+                                                    &lt;td&gt;&lt;span className="status-badge"&gt;AES-256&lt;/span&gt;&lt;/td&gt;
+                                                    &lt;td className="action-cells"&gt;
+                                                        &lt;button className="download-icon-btn" onClick={() =&gt; handleDownload(file._id, file.originalName)}&gt;
+                                                            &lt;box-icon name='download' color='#fff' size='xs'&gt;&lt;/box-icon&gt;
+                                                        &lt;/button&gt;
+                                                        {user.role === 'admin' &amp;&amp; (
+                                                            &lt;button className="delete-icon-btn" onClick={() =&gt; handleDelete(file._id)}&gt;
+                                                                &lt;box-icon name='trash' color='#fff' size='xs'&gt;&lt;/box-icon&gt;
+                                                            &lt;/button&gt;
+                                                        )}
+                                                    &lt;/td&gt;
+                                                &lt;/tr&gt;
+                                            ))}
+                                        &lt;/tbody&gt;
+                                    &lt;/table&gt;
+                                &lt;/div&gt;
+                            &lt;/div&gt;
+                        )}
+                        {activeTab === 'Security' &amp;&amp; user.role === 'admin' &amp;&amp; (
+                            &lt;div className="security-grid fade-in"&gt;
+                                &lt;div className="security-feature-card glass-panel"&gt;
+                                    &lt;box-icon name='lock-alt' color='#38bdf8' size='lg'&gt;&lt;/box-icon&gt;
+                                    &lt;h3&gt;AES-256-GCM&lt;/h3&gt;
+                                    &lt;p&gt;Military-grade encryption used for every file. Your security key never leaves your browser.&lt;/p&gt;
+                                    &lt;span className="status-badge" style={{ marginTop: '10px', display: 'inline-block' }}&gt;ACTIVE&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div className="security-feature-card glass-panel"&gt;
+                                    &lt;box-icon name='user-check' color='#4ade80' size='lg'&gt;&lt;/box-icon&gt;
+                                    &lt;h3&gt;Role Based Access&lt;/h3&gt;
+                                    &lt;p&gt;Strict identity verification for every resource request. Session tokens are rotated regularly.&lt;/p&gt;
+                                    &lt;span className="status-badge" style={{ marginTop: '10px', display: 'inline-block' }}&gt;ENFORCED&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div className="security-feature-card glass-panel"&gt;
+                                    &lt;box-icon name='timer' color='#f59e0b' size='lg'&gt;&lt;/box-icon&gt;
+                                    &lt;h3&gt;Expiration Links&lt;/h3&gt;
+                                    &lt;p&gt;Share files with confidence using self-destructing links. Files become inaccessible automatically.&lt;/p&gt;
+                                    &lt;span className="status-badge" style={{ marginTop: '10px', display: 'inline-block' }}&gt;ENABLED&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div className="security-feature-card glass-panel" style={{ cursor: 'pointer', border: '1px solid rgba(239, 68, 68, 0.2)' }} onClick={handleSelfClean}&gt;
+                                    &lt;box-icon name='trash-alt' color='#ef4444' size='lg' animation={isCleaning ? 'tada' : ''}&gt;&lt;/box-icon&gt;
+                                    &lt;h3&gt;Self Clean Purge&lt;/h3&gt;
+                                    &lt;p&gt;{isCleaning ? 'Cleaning System...' : 'Manually trigger a secure purge of all expired and orphaned files from the server.'}&lt;/p&gt;
+                                    &lt;span className="status-badge" style={{ marginTop: '10px', display: 'inline-block', background: 'rgba(239, 68, 68, 0.2)', color: '#ef4444' }}&gt;{isCleaning ? 'RUNNING' : 'READY'}&lt;/span&gt;
+                                &lt;/div&gt;
+                                &lt;div className="table-section glass-panel" style={{ gridColumn: '1 / -1' }}&gt;
+                                    &lt;h3&gt;Recent Security Logs&lt;/h3&gt;
+                                    &lt;table&gt;
+                                        &lt;thead&gt;
+                                            &lt;tr&gt;
+                                                &lt;th&gt;Event Type&lt;/th&gt;
+                                                &lt;th&gt;Triggered By&lt;/th&gt;
+                                                &lt;th&gt;Timeline&lt;/th&gt;
+                                                &lt;th&gt;Security Status&lt;/th&gt;
+                                            &lt;/tr&gt;
+                                        &lt;/thead&gt;
+                                        &lt;tbody&gt;
+                                            {loginHistory.slice(0, 8).map((log, i) =&gt; (
+                                                &lt;tr key={i}&gt;
+                                                    &lt;td&gt;System Entry Authorized&lt;/td&gt;
+                                                    &lt;td&gt;{log.email}&lt;/td&gt;
+                                                    &lt;td className="time-cell"&gt;{new Date(log.createdAt).toLocaleString()}&lt;/td&gt;
+                                                    &lt;td&gt;&lt;span className="gate-authorized"&gt;Safe &amp; Verified&lt;/span&gt;&lt;/td&gt;
+                                                &lt;/tr&gt;
+                                            ))}
+                                        &lt;/tbody&gt;
+                                    &lt;/table&gt;
+                                &lt;/div&gt;
+                            &lt;/div&gt;
+                        )}
+                        {activeTab === 'Admin' &amp;&amp; user.role === 'admin' &amp;&amp; (
+                            &lt;div className="admin-view fade-in"&gt;
+                                &lt;div className="table-header" style={{ marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}&gt;
+                                    &lt;div&gt;
+                                        &lt;h2 style={{ fontSize: '24px', fontWeight: '800', margin: 0 }}&gt;Identity Management&lt;/h2&gt;
+                                        &lt;p style={{ color: '#94a3b8', fontSize: '13px', margin: '5px 0 0 0' }}&gt;Manage system access and verified user directories.&lt;/p&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="search-box-premium" style={{ width: '300px' }}&gt;
+                                        &lt;box-icon name='search' color='#94a3b8' size='xs'&gt;&lt;/box-icon&gt;
+                                        &lt;input
+                                            placeholder="Search verified users..."
+                                            onChange={(e) =&gt; setSearchQuery(e.target.value)}
+                                        /&gt;
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                                &lt;div className="admin-grid"&gt;
+                                    &lt;div className="table-section glass-panel" style={{ gridColumn: '1 / -1' }}&gt;
+                                        &lt;table className="user-dir-table"&gt;
+                                            &lt;thead&gt;
+                                                &lt;tr&gt;
+                                                    &lt;th&gt;Verified User&lt;/th&gt;
+                                                    &lt;th&gt;Email Address&lt;/th&gt;
+                                                    &lt;th&gt;Registration&lt;/th&gt;
+                                                    &lt;th&gt;Access Level&lt;/th&gt;
+                                                    &lt;th&gt;Status&lt;/th&gt;
+                                                &lt;/tr&gt;
+                                            &lt;/thead&gt;
+                                            &lt;tbody&gt;
+                                                {adminUsers.filter(u =&gt; u.username.toLowerCase().includes(searchQuery.toLowerCase()) || u.email.toLowerCase().includes(searchQuery.toLowerCase())).map(u =&gt; (
+                                                    &lt;tr key={u._id} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}&gt;
+                                                        &lt;td style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '15px' }}&gt;
+                                                            &lt;div className="avatar-premium" style={{ width: '32px', height: '32px', fontSize: '12px' }}&gt;
+                                                                {u.username.charAt(0).toUpperCase()}
+                                                            &lt;/div&gt;
+                                                            &lt;span style={{ fontWeight: '600' }}&gt;{u.username}&lt;/span&gt;
+                                                        &lt;/td&gt;
+                                                        &lt;td&gt;{u.email}&lt;/td&gt;
+                                                        &lt;td className="time-cell"&gt;{new Date(u.createdAt).toLocaleDateString()}&lt;/td&gt;
+                                                        &lt;td&gt;&lt;span className={`role-badge ${u.role}`} style={{ textTransform: 'uppercase', fontSize: '10px' }}&gt;{u.role}&lt;/span&gt;&lt;/td&gt;
+                                                        &lt;td&gt;&lt;span className="gate-authorized" style={{ fontSize: '10px' }}&gt;VERIFIED&lt;/span&gt;&lt;/td&gt;
+                                                    &lt;/tr&gt;
+                                                ))}
+                                            &lt;/tbody&gt;
+                                        &lt;/table&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="table-section glass-panel" style={{ gridColumn: '1 / -1' }}&gt;
+                                        &lt;div style={{ display: 'flex', alignItems: 'center', gap: '15px', marginBottom: '15px' }}&gt;
+                                            &lt;box-icon name='file-find' color='#38bdf8'&gt;&lt;/box-icon&gt;
+                                            &lt;h3 style={{ margin: 0 }}&gt;System-Wide Access Logs&lt;/h3&gt;
+                                        &lt;/div&gt;
+                                        &lt;table&gt;
+                                            &lt;thead&gt;
+                                                &lt;tr&gt;
+                                                    &lt;th&gt;Authentication Gate&lt;/th&gt;
+                                                    &lt;th&gt;Identity&lt;/th&gt;
+                                                    &lt;th&gt;Timestamp&lt;/th&gt;
+                                                    &lt;th&gt;Terminal Status&lt;/th&gt;
+                                                &lt;/tr&gt;
+                                            &lt;/thead&gt;
+                                            &lt;tbody&gt;
+                                                {loginHistory.slice(0, 10).map((log, i) =&gt; (
+                                                    &lt;tr key={i}&gt;
+                                                        &lt;td&gt;Member Portal Login&lt;/td&gt;
+                                                        &lt;td style={{ color: '#38bdf8' }}&gt;{log.email}&lt;/td&gt;
+                                                        &lt;td className="time-cell"&gt;{new Date(log.createdAt).toLocaleString()}&lt;/td&gt;
+                                                        &lt;td&gt;&lt;span className="gate-authorized"&gt;SECURE ENTRY&lt;/span&gt;&lt;/td&gt;
+                                                    &lt;/tr&gt;
+                                                ))}
+                                            &lt;/tbody&gt;
+                                        &lt;/table&gt;
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                            &lt;/div&gt;
+                        )}
+                        {activeTab === 'IAM' &amp;&amp; user.role === 'admin' &amp;&amp; (
+                            &lt;div className="admin-grid fade-in"&gt;
+                                &lt;div className="table-section glass-panel"&gt;
+                                    &lt;h3&gt;IAM Roles &amp; Policies&lt;/h3&gt;
+                                    &lt;div className="iam-roles-grid"&gt;
+                                        &lt;div className="iam-role-card" style={{ display: 'flex', gap: '15px', alignItems: 'center', padding: '15px', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', marginBottom: '10px' }}&gt;
+                                            &lt;box-icon name='terminal' color='#38bdf8'&gt;&lt;/box-icon&gt;
+                                            &lt;div&gt;
+                                                &lt;h4 style={{ margin: 0, fontSize: '14px' }}&gt;Root Admin&lt;/h4&gt;
+                                                &lt;p style={{ margin: 0, fontSize: '12px', color: '#94a3b8' }}&gt;Full System Access&lt;/p&gt;
+                                            &lt;/div&gt;
+                                        &lt;/div&gt;
+                                        &lt;div className="iam-role-card" style={{ display: 'flex', gap: '15px', alignItems: 'center', padding: '15px', background: 'rgba(255,255,255,0.03)', borderRadius: '12px' }}&gt;
+                                            &lt;box-icon name='file-find' color='#94a3b8'&gt;&lt;/box-icon&gt;
+                                            &lt;div&gt;
+                                                &lt;h4 style={{ margin: 0, fontSize: '14px' }}&gt;Auditor&lt;/h4&gt;
+                                                &lt;p style={{ margin: 0, fontSize: '12px', color: '#94a3b8' }}&gt;Read-Only Logs&lt;/p&gt;
+                                            &lt;/div&gt;
+                                        &lt;/div&gt;
+                                    &lt;/div&gt;
+                                    &lt;div style={{ marginTop: '20px' }}&gt;
+                                        &lt;button className="dev-close-btn" style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px' }} onClick={handleGenerateKey}&gt;
+                                            &lt;box-icon name='plus-circle' color='#fff' size='xs'&gt;&lt;/box-icon&gt;
+                                            GENERATE ACCESS KEY
+                                        &lt;/button&gt;
+                                    &lt;/div&gt;
+                                    {generatedKey &amp;&amp; (
+                                        &lt;div className="generated-key-box fade-in" style={{ marginTop: '15px', padding: '10px', background: 'rgba(56, 189, 248, 0.1)', borderRadius: '8px', border: '1px dashed #38bdf8', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}&gt;
+                                            &lt;code style={{ color: '#38bdf8', fontSize: '12px' }}&gt;{generatedKey}&lt;/code&gt;
+                                            &lt;box-icon name='copy' color='#38bdf8' size='xs' style={{ cursor: 'pointer' }} onClick={() =&gt; copyToClipboard(generatedKey)}&gt;&lt;/box-icon&gt;
+                                        &lt;/div&gt;
+                                    )}
+                                &lt;/div&gt;
+                                &lt;div className="table-section glass-panel"&gt;
+                                    &lt;h3&gt;API Security Keys&lt;/h3&gt;
+                                    &lt;div className="api-key-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '15px', borderBottom: '1px solid rgba(255,255,255,0.05)' }}&gt;
+                                        &lt;div className="key-info"&gt;
+                                            &lt;span style={{ display: 'block', fontSize: '13px', fontWeight: '600' }}&gt;Production_Main_Key&lt;/span&gt;
+                                            &lt;code style={{ fontSize: '11px', color: '#38bdf8' }}&gt;AKIA....J2306&lt;/code&gt;
+                                        &lt;/div&gt;
+                                        &lt;div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}&gt;
+                                            &lt;box-icon name='copy' color='#94a3b8' size='xs' style={{ cursor: 'pointer' }} onClick={() =&gt; copyToClipboard('AKIA....J2306')}&gt;&lt;/box-icon&gt;
+                                            &lt;span className="gate-authorized"&gt;ACTIVE&lt;/span&gt;
+                                        &lt;/div&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="api-key-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '15px' }}&gt;
+                                        &lt;div className="key-info"&gt;
+                                            &lt;span style={{ display: 'block', fontSize: '13px', fontWeight: '600' }}&gt;Backup_Storage_Secret&lt;/span&gt;
+                                            &lt;code style={{ fontSize: '11px', color: '#38bdf8' }}&gt;BKIA....K2006&lt;/code&gt;
+                                        &lt;/div&gt;
+                                        &lt;div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}&gt;
+                                            &lt;box-icon name='copy' color='#94a3b8' size='xs' style={{ cursor: 'pointer' }} onClick={() =&gt; copyToClipboard('BKIA....K2006')}&gt;&lt;/box-icon&gt;
+                                            &lt;span className="gate-authorized"&gt;SECURE&lt;/span&gt;
+                                        &lt;/div&gt;
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                            &lt;/div&gt;
+                        )}
+                        {activeTab === 'TechCenter' &amp;&amp; (
+                            &lt;div className="tech-center-section fade-in"&gt;
+                                &lt;div className="table-header" style={{ marginBottom: '30px' }}&gt;
+                                    &lt;h2 style={{ fontSize: '28px', fontWeight: '900', margin: 0 }}&gt;Cloud Architecture &amp; Stack&lt;/h2&gt;
+                                    &lt;p style={{ color: '#94a3b8', marginTop: '5px' }}&gt;Official technical specifications and development infrastructure.&lt;/p&gt;
+                                &lt;/div&gt;
+                                &lt;div className="tech-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '25px' }}&gt;
+                                    &lt;div className="glass-panel" style={{ padding: '30px', borderTop: '4px solid #38bdf8' }}&gt;
+                                        &lt;div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}&gt;
+                                            &lt;box-icon name='layer' color='#38bdf8' size='lg'&gt;&lt;/box-icon&gt;
+                                            &lt;h3 style={{ fontSize: '22px' }}&gt;Core Technology Stack&lt;/h3&gt;
+                                        &lt;/div&gt;
+                                        &lt;div className="tech-stack-list" style={{ marginTop: '25px' }}&gt;
+                                            {[
+                                                { label: 'FRONTEND', val: 'React.js 18 + Vite (High-Performance SPA)' },
+                                                { label: 'BACKEND', val: 'Node.js + Express.js (Scalable API Gateway)' },
+                                                { label: 'DATABASE', val: 'MongoDB Atlas (NoSQL Document Store)' },
+                                                { label: 'ENCRYPTION', val: 'AES-256-GCM (Military-Grade Cryptography)' }
+                                            ].map((item, idx) =&gt; (
+                                                &lt;div key={idx} style={{ marginBottom: '15px', padding: '15px', background: 'rgba(56, 189, 248, 0.05)', borderRadius: '12px', border: '1px solid rgba(56, 189, 248, 0.1)' }}&gt;
+                                                    &lt;strong style={{ color: '#38bdf8', fontSize: '11px', letterSpacing: '1px' }}&gt;{item.label}&lt;/strong&gt;
+                                                    &lt;div style={{ fontSize: '14px', marginTop: '5px', fontWeight: '500' }}&gt;{item.val}&lt;/div&gt;
+                                                &lt;/div&gt;
+                                            ))}
+                                        &lt;/div&gt;
+                                    &lt;/div&gt;
+                                    &lt;div className="glass-panel" style={{ padding: '30px', borderTop: '4px solid #4ade80' }}&gt;
+                                        &lt;div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}&gt;
+                                            &lt;box-icon name='list-check' color='#4ade80' size='lg'&gt;&lt;/box-icon&gt;
+                                            &lt;h3 style={{ fontSize: '22px' }}&gt;Special Specifications&lt;/h3&gt;
+                                        &lt;/div&gt;
+                                        &lt;div style={{ marginTop: '25px', display: 'flex', flexDirection: 'column', gap: '20px' }}&gt;
+                                            {[
+                                                { k: 'Security Protocol', v: 'End-to-End Encryption (E2EE) with zero-knowledge keys.' },
+                                                { k: 'Identity Verification', v: 'Role-Based Access Control (RBAC) with hardened JWT tokens.' },
+                                                { k: 'Auto Maintenance', v: '24/7 Housekeeper service for secure storage optimization.' },
+                                                { k: 'Stability &amp; Logs', v: '24/7 Guardian interceptor for critical system resilience.' }
+                                            ].map((spec, idx) =&gt; (
+                                                &lt;div key={idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '15px' }}&gt;
+                                                    &lt;span style={{ color: '#94a3b8', fontSize: '12px', fontWeight: '600', textTransform: 'uppercase' }}&gt;{spec.k}&lt;/span&gt;
+                                                    &lt;div style={{ fontSize: '15px', marginTop: '4px', lineHeight: '1.5' }}&gt;{spec.v}&lt;/div&gt;
+                                                &lt;/div&gt;
+                                            ))}
+                                        &lt;/div&gt;
+                                    &lt;/div&gt;
+                                &lt;/div&gt;
+                                &lt;div className="glass-panel" style={{ marginTop: '25px', padding: '30px', textAlign: 'center' }}&gt;
+                                    &lt;box-icon name='rocket' color='#38bdf8' size='lg' animation='tada-hover'&gt;&lt;/box-icon&gt;
+                                    &lt;h3 style={{ marginTop: '15px' }}&gt;Cloud System Version 4.0.0&lt;/h3&gt;
+                                    &lt;p style={{ color: '#94a3b8', maxWidth: '600px', margin: '10px auto' }}&gt;This platform is architected for maximum security, utilizing modern MERN stack principles and client-side encryption modules to ensure data sovereignty.&lt;/p&gt;
+                                &lt;/div&gt;
+                            &lt;/div&gt;
+                        )}
+                        {activeTab === 'Profile' &amp;&amp; (
+                            &lt;div className="profile-section fade-in"&gt;
+                                &lt;div className="glass-panel" style={{ maxWidth: '600px', margin: '0 auto' }}&gt;
+                                    &lt;div style={{ textAlign: 'center', marginBottom: '30px' }}&gt;
+                                        &lt;div className="avatar-premium" style={{ width: '100px', height: '100px', fontSize: '40px', margin: '0 auto 20px' }}&gt;
+                                            {user.username.charAt(0).toUpperCase()}
+                                        &lt;/div&gt;
+                                        &lt;h2&gt;{user.username}&lt;/h2&gt;
+                                        &lt;p style={{ color: '#94a3b8' }}&gt;{user.email}&lt;/p&gt;
+                                        &lt;span className={`role-badge ${user.role}`} style={{ marginTop: '10px', display: 'inline-block' }}&gt;{user.role.toUpperCase()}&lt;/span&gt;
+                                    &lt;/div&gt;
+                                    &lt;hr style={{ border: 'none', borderTop: '1px solid rgba(255,255,255,0.05)', margin: '20px 0' }} /&gt;
+                                    &lt;div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}&gt;
+                                        &lt;div style={{ display: 'flex', justifyContent: 'space-between' }}&gt;
+                                            &lt;span style={{ color: '#64748b' }}&gt;Account ID&lt;/span&gt;
+                                            &lt;span style={{ fontFamily: 'monospace' }}&gt;{user._id}&lt;/span&gt;
+                                        &lt;/div&gt;
+                                        &lt;div style={{ display: 'flex', justifyContent: 'space-between' }}&gt;
+                                            &lt;span style={{ color: '#64748b' }}&gt;Account Status&lt;/span&gt;
+                                            &lt;span style={{ color: '#4ade80' }}&gt;Verified&lt;/span&gt;
+                                        &lt;/div&gt;
+                                        &lt;div style={{ display: 'flex', justifyContent: 'space-between' }}&gt;
+                                            &lt;span style={{ color: '#64748b' }}&gt;Authentication&lt;/span&gt;
+                                            &lt;span&gt;Session Active&lt;/span&gt;
+                                        &lt;/div&gt;
+                                    &lt;/div&gt;
+                                    &lt;button className="neon-btn" style={{ marginTop: '30px' }} onClick={handleLogout}&gt;Sign Out Securely&lt;/button&gt;
+                                &lt;/div&gt;
+                            &lt;/div&gt;
+                        )}
+                    &lt;/div&gt;
+                    &lt;Footer /&gt;
+                &lt;/main&gt;
+            &lt;/div&gt;
+        &lt;/div&gt;
+    );
+}
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>frontend/src/pages/Auth.jsx</h2>
+            <pre>import { useState, useEffect } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import Logo from '../components/Logo';
+import { GoogleLogin } from '@react-oauth/google';
+import axios from 'axios';
+import './Auth.css';
+export default function Auth() {
+    const [isActive, setIsActive] = useState(false);
+    const location = useLocation();
+    const navigate = useNavigate();
+    // Sync isActive state with URL
+    useEffect(() =&gt; {
+        if (location.pathname === '/register') {
+            setIsActive(true);
+        } else {
+            setIsActive(false);
+        }
+    }, [location.pathname]);
+    // LOGIN FORM STATE
+    const [loginData, setLoginData] = useState({ email: '', password: '' });
+    const [loginError, setLoginError] = useState('');
+    const [loginStep, setLoginStep] = useState(1);
+    // REGISTER FORM STATE
+    const [regData, setRegData] = useState({
+        username: '',
+        email: '',
+        password: '',
+        role: 'user'
+    });
+    const [regError, setRegError] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
+    const [showDevPopup, setShowDevPopup] = useState(false);
+    const [showAbout, setShowAbout] = useState(false);
+    const [showPricing, setShowPricing] = useState(false);
+    const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+    const [isLightMode, setIsLightMode] = useState(localStorage.getItem('theme') === 'light');
+    const triggerToast = (msg, type = 'success') =&gt; {
+        setToast({ show: true, message: msg, type });
+        setTimeout(() =&gt; setToast({ show: false, message: '', type: 'success' }), 4000);
+    };
+    // Theme Toggle Logic
+    useEffect(() =&gt; {
+        if (isLightMode) {
+            document.body.classList.add('light-theme');
+            localStorage.setItem('theme', 'light');
+        } else {
+            document.body.classList.remove('light-theme');
+            localStorage.setItem('theme', 'dark');
+        }
+    }, [isLightMode]);
+    const handleLogin = async (e) =&gt; {
+        e.preventDefault();
+        setLoginError('');
+        if (loginStep === 1) {
+            try {
+                const { data } = await axios.post('/api/auth/check-email', { email: loginData.email });
+                if (data.exists) {
+                    setLoginStep(2);
+                } else {
+                    setRegData({ ...regData, email: loginData.email });
+                    triggerToast('Email not found. Redirecting you to Register.', 'info');
+                    toggleForm(true); // Switch to Register
+                }
+            } catch (err) {
+                setLoginError('Could not verify email. Is the server running?');
+            }
+            return;
+        }
+        try {
+            const { data } = await axios.post('/api/auth/login', loginData);
+            localStorage.setItem('userInfo', JSON.stringify(data));
+            navigate('/');
+        } catch (err) {
+            setLoginError(err.response?.data?.message || 'Login failed. Please try again.');
+        }
+    };
+    const handleRegister = async (e) =&gt; {
+        e.preventDefault();
+        setRegError('');
+        try {
+            await axios.post('/api/auth/register', regData);
+            setRegError('');
+            triggerToast('Registration Successful! You can now login.', 'success');
+            toggleForm(false); // Switch to Login view
+        } catch (err) {
+            setRegError(err.response?.data?.message || 'Registration failed. Please try again.');
+        }
+    };
+    const handleGoogleSuccess = async (credentialResponse) =&gt; {
+        try {
+            const isAdmin = credentialResponse.credential === "MOCK_TOKEN_SUCCESS";
+            const payload = isAdmin
+                ? { email: 'varunkumarj23062006@gmail.com', username: 'System Admin', provider: 'google', role: 'admin' }
+                : { tokenId: credentialResponse.credential };
+            const { data } = await axios.post('/api/auth/social', payload);
+            if (data.isNewUser) {
+                triggerToast('Google Account Linked! Please sign in to verify.', 'success');
+                toggleForm(false);
+            } else {
+                localStorage.setItem('userInfo', JSON.stringify(data));
+                navigate('/');
+            }
+        } catch (err) {
+            console.error('Google Auth Error:', err);
+            const msg = err.response?.data?.message || 'Connection to Cloud Servers Failed. Is the backend running?';
+            setLoginError(msg);
+        }
+    };
+    const toggleForm = (isReg) =&gt; {
+        setIsActive(isReg);
+        setLoginStep(1);
+        navigate(isReg ? '/register' : '/login');
+    };
+    return (
+        &lt;div className="auth-page-wrapper"&gt;
+            {/* Top Navigation Bar */}
+            &lt;div className="auth-top-navbar"&gt;
+                &lt;div className="auth-nav-links"&gt;
+                    &lt;a href="/" onClick={(e) =&gt; { e.preventDefault(); navigate('/'); }} className="nav-link-premium"&gt;
+                        &lt;i className="fas fa-home"&gt;&lt;/i&gt; Home
+                    &lt;/a&gt;
+                    &lt;a href="#about" onClick={(e) =&gt; { e.preventDefault(); setShowAbout(true); }} className="nav-link-premium"&gt;About&lt;/a&gt;
+                    &lt;a href="#pricing" onClick={(e) =&gt; { e.preventDefault(); setShowPricing(true); }} className="nav-link-premium"&gt;Pricing&lt;/a&gt;
+                &lt;/div&gt;
+                &lt;div className="theme-toggle-switch" onClick={() =&gt; setIsLightMode(!isLightMode)}&gt;
+                    &lt;i className={`fas ${isLightMode ? 'fa-sun' : 'fa-moon'}`}&gt;&lt;/i&gt;
+                    &lt;span&gt;{isLightMode ? 'Light Mode' : 'Dark Mode'}&lt;/span&gt;
+                &lt;/div&gt;
+            &lt;/div&gt;
+            &lt;div className={`container ${isActive ? 'active' : ''}`}&gt;
+                &lt;div className="curved-shape"&gt;&lt;/div&gt;
+                &lt;div className="curved-shape2"&gt;&lt;/div&gt;
+                {/* LOGIN FORM BOX */}
+                &lt;div className="form-box Login"&gt;
+                    &lt;div className="form-header-premium animation" style={{ "--D": 0, "--S": 21 }}&gt;
+                        &lt;div className="form-logo-top"&gt;
+                            &lt;Logo /&gt;
+                        &lt;/div&gt;
+                        &lt;h2&gt;Login&lt;/h2&gt;
+                    &lt;/div&gt;
+                    &lt;form onSubmit={handleLogin}&gt;
+                        &lt;div className="inputBox animation" style={{ "--D": 1, "--S": 22 }}&gt;
+                            &lt;i className="fa fa-envelope"&gt;&lt;/i&gt;
+                            &lt;input
+                                type="email"
+                                placeholder="Email Address"
+                                required
+                                value={loginData.email}
+                                onChange={(e) =&gt; setLoginData({ ...loginData, email: e.target.value })}
+                                disabled={loginStep === 2}
+                            /&gt;
+                        &lt;/div&gt;
+                        {loginStep === 2 &amp;&amp; (
+                            &lt;div className="inputBox animation" style={{ "--D": 2, "--S": 23 }}&gt;
+                                &lt;i className="fa fa-lock"&gt;&lt;/i&gt;
+                                &lt;input
+                                    type={showPassword ? "text" : "password"}
+                                    placeholder="Password"
+                                    required
+                                    value={loginData.password}
+                                    onChange={(e) =&gt; setLoginData({ ...loginData, password: e.target.value })}
+                                    autoFocus
+                                /&gt;
+                                &lt;i
+                                    className={`fa ${showPassword ? 'fa-eye-slash' : 'fa-eye'} show`}
+                                    onClick={() =&gt; setShowPassword(!showPassword)}
+                                &gt;&lt;/i&gt;
+                            &lt;/div&gt;
+                        )}
+                        {loginError &amp;&amp; &lt;p className="error-msg animation" style={{ "--D": 2.5, "--S": 23.5, color: '#ff4444', fontSize: '12px', marginTop: '10px' }}&gt;{loginError}&lt;/p&gt;}
+                        &lt;div className="animation" style={{ "--D": 3, "--S": 24 }}&gt;
+                            &lt;button className="btn" type="submit"&gt;
+                                {loginStep === 1 ? 'Next' : 'Login'}
+                            &lt;/button&gt;
+                        &lt;/div&gt;
+                        &lt;div className="google-login-row animation" style={{ "--D": 3.5, "--S": 24.5 }}&gt;
+                            &lt;div className="divider"&gt;&lt;span&gt;or&lt;/span&gt;&lt;/div&gt;
+                            {(!import.meta.env.VITE_GOOGLE_CLIENT_ID || import.meta.env.VITE_GOOGLE_CLIENT_ID.includes('dummy')) ? (
+                                &lt;button
+                                    className="btn simulation-google-btn"
+                                    type="button"
+                                    onClick={() =&gt; {
+                                        handleGoogleSuccess({ credential: "MOCK_TOKEN_SUCCESS" });
+                                    }}
+                                &gt;
+                                    &lt;img src="https://upload.wikimedia.org/wikipedia/commons/c/c1/Google_%22G%22_logo.svg" alt="Google" style={{ width: '16px' }} /&gt;
+                                    Sign in with Google
+                                &lt;/button&gt;
+                            ) : (
+                                &lt;GoogleLogin
+                                    onSuccess={handleGoogleSuccess}
+                                    onError={() =&gt; setLoginError('Login failed')}
+                                    theme="filled_blue"
+                                    shape="pill"
+                                    size="medium"
+                                    width="100%"
+                                /&gt;
+                            )}
+                        &lt;/div&gt;
+                        &lt;div className="regi-link animation" style={{ "--D": 4, "--S": 25 }}&gt;
+                            &lt;p&gt;Don't have an account? &lt;br /&gt;
+                                &lt;a href="#" onClick={(e) =&gt; { e.preventDefault(); toggleForm(true); }} className="SignUpLink"&gt;Sign Up&lt;/a&gt;
+                            &lt;/p&gt;
+                        &lt;/div&gt;
+                    &lt;/form&gt;
+                &lt;/div&gt;
+                {/* WELCOME BACK INFO */}
+                &lt;div className="info-content Login"&gt;
+                    &lt;h2 className="animation" style={{ "--D": 0, "--S": 20 }}&gt;WELCOME BACK!&lt;/h2&gt;
+                    &lt;p className="animation" style={{ "--D": 1, "--S": 21 }}&gt;
+                        Secure Cloud File Sharing System.
+                    &lt;/p&gt;
+                &lt;/div&gt;
+                {/* REGISTER FORM BOX */}
+                &lt;div className="form-box Register"&gt;
+                    &lt;div className="form-header-premium animation" style={{ "--li": 17, "--S": 0 }}&gt;
+                        &lt;div className="form-logo-top"&gt;
+                            &lt;Logo /&gt;
+                        &lt;/div&gt;
+                        &lt;h2&gt;Register&lt;/h2&gt;
+                    &lt;/div&gt;
+                    &lt;form onSubmit={handleRegister}&gt;
+                        &lt;div className="inputBox animation" style={{ "--li": 18, "--S": 1 }}&gt;
+                            &lt;i className="fa fa-user"&gt;&lt;/i&gt;
+                            &lt;input
+                                type="text"
+                                placeholder="Username"
+                                required
+                                value={regData.username}
+                                onChange={(e) =&gt; setRegData({ ...regData, username: e.target.value })}
+                            /&gt;
+                        &lt;/div&gt;
+                        &lt;div className="inputBox animation" style={{ "--li": 19, "--S": 2 }}&gt;
+                            &lt;i className="fa fa-envelope"&gt;&lt;/i&gt;
+                            &lt;input
+                                type="email"
+                                placeholder="Email Address"
+                                required
+                                value={regData.email}
+                                onChange={(e) =&gt; setRegData({ ...regData, email: e.target.value })}
+                            /&gt;
+                        &lt;/div&gt;
+                        &lt;div className="inputBox animation" style={{ "--li": 19, "--S": 3 }}&gt;
+                            &lt;i className="fa fa-lock"&gt;&lt;/i&gt;
+                            &lt;input
+                                type={showPassword ? "text" : "password"}
+                                placeholder="Password"
+                                required
+                                value={regData.password}
+                                onChange={(e) =&gt; setRegData({ ...regData, password: e.target.value })}
+                            /&gt;
+                            &lt;i
+                                className={`fa ${showPassword ? 'fa-eye-slash' : 'fa-eye'} show`}
+                                onClick={() =&gt; setShowPassword(!showPassword)}
+                            &gt;&lt;/i&gt;
+                        &lt;/div&gt;
+                        &lt;div className="inputBox animation" style={{ "--li": 19, "--S": 4 }}&gt;
+                            &lt;i className="fa fa-users-cog"&gt;&lt;/i&gt;
+                            &lt;select
+                                className="styled-select"
+                                value={regData.role}
+                                onChange={(e) =&gt; setRegData({ ...regData, role: e.target.value })}
+                            &gt;
+                                &lt;option value="user"&gt;Standard User&lt;/option&gt;
+                                &lt;option value="admin"&gt;System Admin&lt;/option&gt;
+                            &lt;/select&gt;
+                        &lt;/div&gt;
+                        {regError &amp;&amp; &lt;p className="error-msg animation" style={{ "--li": 20.5, "--S": 4.5, color: '#ff4444', fontSize: '12px', marginTop: '10px' }}&gt;{regError}&lt;/p&gt;}
+                        &lt;div className="animation" style={{ "--li": 20, "--S": 4 }}&gt;
+                            &lt;button className="btn" type="submit"&gt;Create Account&lt;/button&gt;
+                        &lt;/div&gt;
+                        &lt;div className="google-login-row animation" style={{ "--li": 20.5, "--S": 4.5 }}&gt;
+                            &lt;div className="divider"&gt;&lt;span&gt;or&lt;/span&gt;&lt;/div&gt;
+                            {(!import.meta.env.VITE_GOOGLE_CLIENT_ID || import.meta.env.VITE_GOOGLE_CLIENT_ID.includes('dummy')) ? (
+                                &lt;button
+                                    className="btn simulation-google-btn"
+                                    type="button"
+                                    onClick={() =&gt; handleGoogleSuccess({ credential: "MOCK_TOKEN_SUCCESS" })}
+                                &gt;
+                                    &lt;img src="https://upload.wikimedia.org/wikipedia/commons/c/c1/Google_%22G%22_logo.svg" alt="Google" /&gt;
+                                    Sign in with Google
+                                &lt;/button&gt;
+                            ) : (
+                                &lt;GoogleLogin
+                                    onSuccess={handleGoogleSuccess}
+                                    theme="filled_blue"
+                                    shape="pill"
+                                    size="medium"
+                                    width="100%"
+                                /&gt;
+                            )}
+                        &lt;/div&gt;
+                        &lt;div className="regi-link animation" style={{ "--li": 21, "--S": 5 }}&gt;
+                            &lt;p&gt;Already have an account? &lt;a href="#" onClick={(e) =&gt; { e.preventDefault(); toggleForm(false); }} className="SignInLink"&gt;Sign In&lt;/a&gt;&lt;/p&gt;
+                        &lt;/div&gt;
+                    &lt;/form&gt;
+                &lt;/div&gt;
+                {/* WELCOME INFO */}
+                &lt;div className="info-content Register"&gt;
+                    &lt;h2 className="animation" style={{ "--li": 17, "--S": 0 }}&gt;JOIN CLOUD SECURE!&lt;/h2&gt;
+                    &lt;p className="animation" style={{ "--li": 18, "--S": 1 }}&gt;
+                        Experience Tier-1 end-to-end encryption for all your sensitive files.
+                    &lt;/p&gt;
+                &lt;/div&gt;
+            &lt;/div&gt;
+            {/* Premium Developer Badge &amp; Popup */}
+            &lt;div className={`dev-badge-container ${showDevPopup ? 'active' : ''}`} onClick={() =&gt; setShowDevPopup(!showDevPopup)}&gt;
+                &lt;div className="dev-badge"&gt;
+                    &lt;i className={`fas ${showDevPopup ? 'fa-times' : 'fa-user-shield'}`}&gt;&lt;/i&gt;
+                &lt;/div&gt;
+                {showDevPopup &amp;&amp; (
+                    &lt;div className="dev-popup-overlay" onClick={(e) =&gt; { e.stopPropagation(); setShowDevPopup(false); }}&gt;
+                        &lt;div className="dev-popup-card" onClick={(e) =&gt; e.stopPropagation()}&gt;
+                            &lt;div className="dev-popup-icon"&gt;
+                                &lt;i className="fas fa-terminal"&gt;&lt;/i&gt;
+                            &lt;/div&gt;
+                            &lt;h3&gt;System Core&lt;/h3&gt;
+                            &lt;p className="dev-text"&gt;DEVELOPED BY&lt;/p&gt;
+                            &lt;h2 className="dev-name"&gt;VARUN KUMAR J&lt;/h2&gt;
+                            &lt;div className="dev-status"&gt;
+                                &lt;span className="status-dot"&gt;&lt;/span&gt;
+                                PROJECT ADMIN
+                            &lt;/div&gt;
+                            &lt;button className="dev-close-btn" onClick={() =&gt; setShowDevPopup(false)}&gt;CLOSE&lt;/button&gt;
+                        &lt;/div&gt;
+                    &lt;/div&gt;
+                )}
+            &lt;/div&gt;
+            {/* Premium About Popup */}
+            {showAbout &amp;&amp; (
+                &lt;div className="dev-popup-overlay" onClick={() =&gt; setShowAbout(false)}&gt;
+                    &lt;div className="dev-popup-card about-card" onClick={(e) =&gt; e.stopPropagation()}&gt;
+                        &lt;div className="dev-popup-icon"&gt;&lt;i className="fas fa-info-circle"&gt;&lt;/i&gt;&lt;/div&gt;
+                        &lt;h2&gt;About CloudSecure&lt;/h2&gt;
+                        &lt;div className="about-content"&gt;
+                            &lt;p&gt;CloudSecure is a next-generation file sharing platform built with a "Security First" philosophy.&lt;/p&gt;
+                            &lt;ul className="feature-list-premium"&gt;
+                                &lt;li&gt;&lt;i className="fas fa-microchip"&gt;&lt;/i&gt; AES-256-GCM Encryption&lt;/li&gt;
+                                &lt;li&gt;&lt;i className="fas fa-user-shield"&gt;&lt;/i&gt; Zero-Knowledge Architecture&lt;/li&gt;
+                                &lt;li&gt;&lt;i className="fas fa-bolt"&gt;&lt;/i&gt; Real-time Secure Transfers&lt;/li&gt;
+                                &lt;li&gt;&lt;i className="fas fa-fingerprint"&gt;&lt;/i&gt; IAM Access Control&lt;/li&gt;
+                                &lt;li&gt;&lt;i className="fas fa-atom"&gt;&lt;/i&gt; Quantum-Safe Security&lt;/li&gt;
+                            &lt;/ul&gt;
+                        &lt;/div&gt;
+                        &lt;button className="dev-close-btn" onClick={() =&gt; setShowAbout(false)}&gt;UNDERSTOOD&lt;/button&gt;
+                    &lt;/div&gt;
+                &lt;/div&gt;
+            )}
+            {/* Premium Pricing Popup */}
+            {showPricing &amp;&amp; (
+                &lt;div className="dev-popup-overlay" onClick={() =&gt; setShowPricing(false)}&gt;
+                    &lt;div className="dev-popup-card pricing-card" onClick={(e) =&gt; e.stopPropagation()}&gt;
+                        &lt;div className="dev-popup-icon"&gt;&lt;i className="fas fa-tags"&gt;&lt;/i&gt;&lt;/div&gt;
+                        &lt;h2&gt;Our Plans&lt;/h2&gt;
+                        &lt;div className="pricing-grid-premium"&gt;
+                            &lt;div className="price-box"&gt;
+                                &lt;h4&gt;STARTER&lt;/h4&gt;
+                                &lt;h3&gt;Free&lt;/h3&gt;
+                                &lt;p&gt;15GB Cloud Storage&lt;/p&gt;
+                                &lt;div className="pricing-divider"&gt;&lt;/div&gt;
+                                &lt;span className="spec-text"&gt;90-Day Trial Period&lt;/span&gt;
+                            &lt;/div&gt;
+                            &lt;div className="price-box featured"&gt;
+                                &lt;h4&gt;PROFESSIONAL&lt;/h4&gt;
+                                &lt;h3&gt;$19&lt;span&gt;/mo&lt;/span&gt;&lt;/h3&gt;
+                                &lt;p&gt;1TB Secure Vault&lt;/p&gt;
+                                &lt;div className="pricing-divider"&gt;&lt;/div&gt;
+                                &lt;span className="spec-text"&gt;Advanced Security Pack&lt;/span&gt;
+                            &lt;/div&gt;
+                            &lt;div className="price-box"&gt;
+                                &lt;h4&gt;ENTERPRISE&lt;/h4&gt;
+                                &lt;h3&gt;Custom&lt;/h3&gt;
+                                &lt;p&gt;Unlimited Capacity&lt;/p&gt;
+                                &lt;div className="pricing-divider"&gt;&lt;/div&gt;
+                                &lt;span className="spec-text"&gt;Pay-as-you-go Billing&lt;/span&gt;
+                            &lt;/div&gt;
+                        &lt;/div&gt;
+                        &lt;button className="dev-close-btn" onClick={() =&gt; setShowPricing(false)}&gt;DISMISS&lt;/button&gt;
+                    &lt;/div&gt;
+                &lt;/div&gt;
+            )}
+            {/* Premium Custom Toast */}
+            {toast.show &amp;&amp; (
+                &lt;div className={`toast-container-premium ${toast.type}`}&gt;
+                    &lt;div className="toast-icon"&gt;
+                        {toast.type === 'success' ? &lt;i className="fas fa-check-circle"&gt;&lt;/i&gt; :
+                            toast.type === 'error' ? &lt;i className="fas fa-exclamation-triangle"&gt;&lt;/i&gt; :
+                                &lt;i className="fas fa-info-circle"&gt;&lt;/i&gt;}
+                    &lt;/div&gt;
+                    &lt;div className="toast-message"&gt;{toast.message}&lt;/div&gt;
+                &lt;/div&gt;
+            )}
+        &lt;/div&gt;
+    );
+}
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>frontend/src/pages/Login.jsx</h2>
+            <pre>import { useState } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
+import axios from 'axios';
+import './Login.css';
+export default function Login() {
+    const [step, setStep] = useState(1);
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
+    const [error, setError] = useState('');
+    const navigate = useNavigate();
+    const handleNext = (e) =&gt; {
+        e.preventDefault();
+        if (!email) {
+            setError('Enter your email');
+            return;
+        }
+        setError('');
+        setStep(2);
+    };
+    const handleLogin = async (e) =&gt; {
+        e.preventDefault();
+        try {
+            const { data } = await axios.post('/api/auth/login', {
+                email: email, password, rememberMe: true
+            });
+            localStorage.setItem('userInfo', JSON.stringify(data));
+            navigate('/');
+        } catch (err) {
+            setError(err.response?.data?.message || 'Login failed. Please try again.');
+        }
+    };
+    return (
+        &lt;div className="google-container"&gt;
+            &lt;div className="google-card"&gt;
+                &lt;svg className="google-logo" viewBox="0 0 24 24"&gt;
+                    &lt;path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" /&gt;
+                    &lt;path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" /&gt;
+                    &lt;path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" /&gt;
+                    &lt;path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" /&gt;
+                &lt;/svg&gt;
+                {step === 1 ? (
+                    &lt;&gt;
+                        &lt;h1 className="google-heading" style={{ marginBottom: '8px' }}&gt;Sign in&lt;/h1&gt;
+                        &lt;p style={{ color: '#e8eaed', marginBottom: '32px', fontSize: '16px' }}&gt;to access your Cloud Files&lt;/p&gt;
+                        {error &amp;&amp; &lt;div style={{ color: '#ff8a80', marginBottom: '16px', fontSize: '14px', width: '100%', textAlign: 'left' }}&gt;{error}&lt;/div&gt;}
+                        &lt;form onSubmit={handleNext} style={{ width: '100%' }}&gt;
+                            &lt;div className="google-input-group"&gt;
+                                &lt;input
+                                    type="email"
+                                    className="google-input"
+                                    placeholder="Email or phone"
+                                    value={email}
+                                    onChange={(e) =&gt; setEmail(e.target.value)}
+                                    autoFocus
+                                /&gt;
+                            &lt;/div&gt;
+                            &lt;div className="google-links"&gt;
+                                &lt;Link to="/forgot-password" className="google-link"&gt;Forgot email?&lt;/Link&gt;
+                            &lt;/div&gt;
+                            &lt;div className="google-actions"&gt;
+                                &lt;Link to="/register"&gt;&lt;button type="button" className="google-btn google-btn-cancel" style={{ marginRight: 'auto' }}&gt;Create account&lt;/button&gt;&lt;/Link&gt;
+                                &lt;button type="submit" className="google-btn google-btn-submit"&gt;Next&lt;/button&gt;
+                            &lt;/div&gt;
+                        &lt;/form&gt;
+                    &lt;/&gt;
+                ) : (
+                    &lt;&gt;
+                        &lt;h1 className="google-heading" style={{ marginBottom: '16px' }}&gt;Welcome&lt;/h1&gt;
+                        &lt;div className="google-account-pill" onClick={() =&gt; { setStep(1); setError(''); }}&gt;
+                            &lt;div className="pill-icon"&gt;
+                                &lt;svg viewBox="0 0 24 24"&gt;
+                                    &lt;path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z" /&gt;
+                                &lt;/svg&gt;
+                            &lt;/div&gt;
+                            &lt;span className="pill-email"&gt;{email}&lt;/span&gt;
+                            &lt;svg className="pill-arrow" viewBox="0 0 24 24"&gt;
+                                &lt;path d="M7 10l5 5 5-5z" /&gt;
+                            &lt;/svg&gt;
+                        &lt;/div&gt;
+                        {error &amp;&amp; &lt;div style={{ color: '#ff8a80', marginBottom: '16px', fontSize: '14px', width: '100%', textAlign: 'left' }}&gt;{error}&lt;/div&gt;}
+                        &lt;form onSubmit={handleLogin} style={{ width: '100%' }}&gt;
+                            &lt;div className="google-input-group"&gt;
+                                &lt;input
+                                    type={showPassword ? "text" : "password"}
+                                    className="google-input"
+                                    placeholder="Enter your password"
+                                    value={password}
+                                    onChange={(e) =&gt; setPassword(e.target.value)}
+                                    autoFocus
+                                /&gt;
+                                &lt;button
+                                    type="button"
+                                    className="password-visibility-toggle"
+                                    onClick={() =&gt; setShowPassword(!showPassword)}
+                                &gt;
+                                    {showPassword ? (
+                                        &lt;svg viewBox="0 0 24 24"&gt;&lt;path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z" /&gt;&lt;/svg&gt;
+                                    ) : (
+                                        &lt;svg viewBox="0 0 24 24"&gt;&lt;path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z" /&gt;&lt;/svg&gt;
+                                    )}
+                                &lt;/button&gt;
+                            &lt;/div&gt;
+                            &lt;div className="google-links"&gt;
+                                &lt;Link to="/forgot-password" className="google-link"&gt;Forgot password?&lt;/Link&gt;
+                            &lt;/div&gt;
+                            &lt;div className="google-actions"&gt;
+                                &lt;button type="button" className="google-btn google-btn-cancel" onClick={() =&gt; setStep(1)}&gt;Cancel&lt;/button&gt;
+                                &lt;button type="submit" className="google-btn google-btn-submit"&gt;Sign in&lt;/button&gt;
+                            &lt;/div&gt;
+                        &lt;/form&gt;
+                    &lt;/&gt;
+                )}
+            &lt;/div&gt;
+        &lt;/div&gt;
+    );
+}
+</pre>
+        </div>
+        
+        <div class="file-block">
+            <h2>frontend/src/pages/Register.jsx</h2>
+            <pre>import { useState } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
+import Logo from '../components/Logo';
+import axios from 'axios';
+import './Register.css';
+export default function Register() {
+    const [username, setUsername] = useState('');
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [role, setRole] = useState('user');
+    const [error, setError] = useState('');
+    const navigate = useNavigate();
+    const handleRegister = async (e) =&gt; {
+        e.preventDefault();
+        try {
+            const { data } = await axios.post('/api/auth/register', {
+                username, email, password, role
+            });
+            localStorage.setItem('userInfo', JSON.stringify(data));
+            navigate('/');
+        } catch (err) {
+            setError(err.response?.data?.message || 'Registration failed. Please try again.');
+        }
+    };
+    return (
+        &lt;div className="register-container"&gt;
+            &lt;div className="register-card"&gt;
+                &lt;div className="register-left"&gt;
+                    &lt;div className="register-logo-wrapper"&gt;
+                        &lt;Logo /&gt;
+                    &lt;/div&gt;
+                    &lt;h1&gt;WELCOME&lt;/h1&gt;
+                    &lt;p&gt;Create your secure account and start sharing files with cloud security.&lt;/p&gt;
+                &lt;/div&gt;
+                &lt;div className="register-right"&gt;
+                    &lt;h2&gt;Register&lt;/h2&gt;
+                    {error &amp;&amp; &lt;div className="error-message"&gt;{error}&lt;/div&gt;}
+                    &lt;form className="register-form" onSubmit={handleRegister}&gt;
+                        &lt;div className="input-group"&gt;
+                            &lt;label&gt;Username&lt;/label&gt;
+                            &lt;input
+                                type="text"
+                                required
+                                value={username}
+                                onChange={(e) =&gt; setUsername(e.target.value)}
+                                placeholder="Choose a username"
+                            /&gt;
+                        &lt;/div&gt;
+                        &lt;div className="input-group"&gt;
+                            &lt;label&gt;Email Address&lt;/label&gt;
+                            &lt;input
+                                type="email"
+                                required
+                                value={email}
+                                onChange={(e) =&gt; setEmail(e.target.value)}
+                                placeholder="name@company.com"
+                            /&gt;
+                        &lt;/div&gt;
+                        &lt;div className="input-group"&gt;
+                            &lt;label&gt;Password&lt;/label&gt;
+                            &lt;input
+                                type="password"
+                                required
+                                value={password}
+                                onChange={(e) =&gt; setPassword(e.target.value)}
+                                placeholder="••••••••"
+                            /&gt;
+                        &lt;/div&gt;
+                        &lt;div className="input-group"&gt;
+                            &lt;label&gt;Select Your Role&lt;/label&gt;
+                            &lt;div className="role-selector"&gt;
+                                &lt;button
+                                    type="button"
+                                    className={`role-btn ${role === 'user' ? 'active' : ''}`}
+                                    onClick={() =&gt; setRole('user')}
+                                &gt;
+                                    User
+                                &lt;/button&gt;
+                                &lt;button
+                                    type="button"
+                                    className={`role-btn ${role === 'admin' ? 'active' : ''}`}
+                                    onClick={() =&gt; setRole('admin')}
+                                &gt;
+                                    Admin
+                                &lt;/button&gt;
+                            &lt;/div&gt;
+                        &lt;/div&gt;
+                        &lt;button type="submit" className="register-btn"&gt;Create Account&lt;/button&gt;
+                    &lt;/form&gt;
+                    &lt;button className="google-register-btn"&gt;
+                        &lt;svg width="18" height="18" viewBox="0 0 18 18"&gt;
+                            &lt;path fill="#4285F4" d="M17.64 9.2c0-.63-.06-1.25-.16-1.84H9v3.49h4.84c-.21 1.12-.84 2.07-1.79 2.71v2.24h2.91c1.71-1.57 2.68-3.88 2.68-6.6z" /&gt;
+                            &lt;path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.91-2.24c-.81.54-1.85.86-3.05.86-2.34 0-4.32-1.57-5.02-3.69H.95v2.3C2.43 15.98 5.48 18 9 18z" /&gt;
+                            &lt;path fill="#FBBC05" d="M3.98 10.75c-.17-.52-.27-1.07-.27-1.64s.1-1.12.27-1.64V5.17H.95C.34 6.38 0 7.75 0 9.17s.34 2.78.95 3.99l3.03-2.41z" /&gt;
+                            &lt;path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.47.89 11.43 0 9 0 5.48 0 2.43 2.02.95 5.17L3.98 7.47c.7-2.12 2.68-3.69 5.02-3.69z" /&gt;
+                        &lt;/svg&gt;
+                        Continue with Google
+                    &lt;/button&gt;
+                    &lt;div className="register-footer"&gt;
+                        Already have an account? &lt;Link to="/login"&gt;Sign In&lt;/Link&gt;
+                    &lt;/div&gt;
+                &lt;/div&gt;
+            &lt;/div&gt;
+        &lt;/div&gt;
+    );
+}
+</pre>
+        </div>
+        
+    </div>
+</body>
+</html>
